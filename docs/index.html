@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>闪净 · 打开应用，广告自己走开</title>
+<meta name="description" content="闪净是开源的 Android 开屏广告跳过工具：词捕引擎（认字 + 倒计时确认，带开屏习惯自学习）+ GKD 引擎，两条通道共用一个点击出口。" />
+<meta name="theme-color" content="#0d1411" />
+<meta property="og:title" content="闪净 · 开屏广告跳过" />
+<meta property="og:description" content="词捕引擎（认字 + 倒计时确认，带开屏习惯自学习）+ GKD 引擎，双通道一个点击出口。" />
+<meta property="og:image" content="icon.png" />
+<link rel="icon" href="icon.png" />
+<style>
+  :root{
+    --bg:#0b100e;
+    --bg-soft:#0f1512;
+    --card:#131b17;
+    --line:#1f2b25;
+    --text:#e8f0eb;
+    --sub:#9fb3a8;
+    --foot:#6d8278;
+    --green:#3ddc84;
+    --green-deep:#1b713d;
+    --radius:18px;
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 22px}
+  /* ---------- nav ---------- */
+  header{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);background:rgba(11,16,14,.78);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:18px;height:62px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:.2px}
+  .brand img{width:28px;height:28px;border-radius:8px}
+  .nav-links{display:flex;gap:18px;margin-left:auto;font-size:14px;color:var(--sub)}
+  .nav-links a:hover{color:var(--text)}
+  @media (max-width:720px){.nav-links{display:none}}
+  /* ---------- hero ---------- */
+  .hero{position:relative;padding:74px 0 56px;overflow:hidden}
+  .hero::before{
+    content:"";position:absolute;inset:-30% 30% 40% -20%;
+    background:radial-gradient(closest-side,rgba(61,220,132,.16),transparent 70%);
+    pointer-events:none;
+  }
+  .hero-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:44px;align-items:center;position:relative}
+  @media (max-width:860px){.hero-grid{grid-template-columns:1fr;gap:28px}}
+  .tag{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--green);
+    border:1px solid rgba(61,220,132,.28);background:rgba(61,220,132,.07);
+    padding:5px 12px;border-radius:999px;margin-bottom:18px}
+  h1{font-size:clamp(30px,4.6vw,50px);line-height:1.2;margin:0 0 16px;letter-spacing:-.5px}
+  h1 em{font-style:normal;color:var(--green)}
+  .lede{color:var(--sub);font-size:17px;margin:0 0 28px;max-width:36em}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:13px 22px;border-radius:12px;font-weight:600;font-size:15px;
+    border:1px solid transparent;transition:.18s}
+  .btn-primary{background:var(--green);color:#06210f}
+  .btn-primary:hover{filter:brightness(1.08);transform:translateY(-1px)}
+  .btn-ghost{border-color:var(--line);color:var(--text)}
+  .btn-ghost:hover{border-color:#2c3f36}
+  .meta{margin-top:18px;font-size:13px;color:var(--foot)}
+  .hero-card{background:linear-gradient(180deg,#141d18,#101714);border:1px solid var(--line);
+    border-radius:24px;padding:26px;display:flex;flex-direction:column;gap:14px;align-items:center}
+  .hero-card img{width:104px;height:104px;border-radius:24px;box-shadow:0 14px 40px rgba(0,0,0,.45)}
+  .hero-card .ver{font-size:13px;color:var(--sub)}
+  .hero-card .sha{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--foot);word-break:break-all;text-align:center}
+  /* ---------- sections ---------- */
+  section{padding:58px 0;border-top:1px solid var(--line)}
+  .sec-head{margin-bottom:30px}
+  .sec-head h2{font-size:clamp(22px,2.6vw,30px);margin:0 0 8px;letter-spacing:-.3px}
+  .sec-head p{margin:0;color:var(--sub);max-width:44em}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  @media (max-width:860px){.cards{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+  .card h3{margin:0 0 8px;font-size:17px}
+  .card p{margin:0;color:var(--sub);font-size:14.5px}
+  .card .ico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;
+    background:rgba(61,220,132,.1);color:var(--green);margin-bottom:14px;font-size:18px}
+  /* flow */
+  .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;
+    background:var(--bg-soft);border:1px solid var(--line);border-radius:var(--radius);padding:24px 18px;margin-top:6px}
+  .node{border:1px solid var(--line);background:#111a16;border-radius:12px;padding:10px 14px;font-size:14px;white-space:nowrap}
+  .node.hot{border-color:rgba(61,220,132,.45);background:rgba(61,220,132,.08);color:var(--green)}
+  .arrow{color:var(--foot)}
+  /* table */
+  table{width:100%;border-collapse:collapse;font-size:14.5px;margin-top:4px}
+  th,td{text-align:left;padding:13px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--sub);font-weight:500;font-size:13px}
+  td:first-child{color:var(--text);white-space:nowrap}
+  td:last-child{color:var(--green)}
+  .tbl-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius)}
+  /* list */
+  .checks{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+  .checks li{display:flex;gap:10px;color:var(--sub);font-size:14.5px}
+  .checks b{color:var(--text);font-weight:600}
+  .checks .dot{flex:0 0 auto;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;
+    background:rgba(61,220,132,.12);color:var(--green);font-size:11px;margin-top:3px}
+  /* faq */
+  details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:10px}
+  details[open]{border-color:#2a3d34}
+  summary{cursor:pointer;font-weight:600;font-size:15px;list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"＋";float:right;color:var(--foot)}
+  details[open] summary::after{content:"－"}
+  details p{margin:10px 0 0;color:var(--sub);font-size:14.5px}
+  code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;background:#0d1512;border:1px solid var(--line);
+    padding:2px 6px;border-radius:6px;color:#cfe6da}
+  footer{border-top:1px solid var(--line);padding:34px 0 48px;color:var(--foot);font-size:13.5px}
+  .foot-grid{display:flex;flex-wrap:wrap;gap:18px;justify-content:space-between}
+  .foot-links{display:flex;gap:16px;flex-wrap:wrap}
+  .foot-links a:hover{color:var(--text)}
+  .warn{margin-top:14px;color:#8a9c92;font-size:12.5px;line-height:1.7}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#top"><img src="icon.png" alt="闪净" />闪净</a>
+    <nav class="nav-links">
+      <a href="#ability">能力</a>
+      <a href="#speed">速度</a>
+      <a href="#battery">省电</a>
+      <a href="#install">安装</a>
+      <a href="#faq">常见问题</a>
+      <a href="releases/latest">下载</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero" style="border-top:none">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="tag">开源 · 离线 · 不收集数据</span>
+        <h1>打开应用，<em>广告自己走开</em>。</h1>
+        <p class="lede">
+          闪净是一个专注于开屏广告的 Android 工具。自带词表，装上就能用；
+          词捕引擎认跳过按钮上的字、也认倒计时秒数的变化，并用得越久越懂每个应用的开屏习惯，
+          另一条通道完整支持 GKD 订阅规则。两条通道共用一个点击出口，谁也不补枪、谁也不抢跑。
+        </p>
+        <div class="cta">
+          <a class="btn btn-primary" href="releases/latest">下载最新版</a>
+          <a class="btn btn-ghost" href="#install">安装说明</a>
+        </div>
+        <p class="meta">v1.6.0 · Android 8.0 及以上 · 无需 root · 无账号</p>
+      </div>
+      <div class="hero-card">
+        <img src="icon.png" alt="闪净图标" />
+        <div class="ver">v1.6.0（code 41）</div>
+        <div class="sha">SHA-256<br />9e019ec8e1d0ce2cc5b476feadc7e838c68a4e069447aed66d83b616a83db1f1</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ability">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>两件事，做透</h2>
+        <p>不做全能工具箱，只把「开屏那三秒」做对。</p>
+      </div>
+      <div class="cards">
+        <div class="card">
+          <div class="ico">◐</div>
+          <h3>闪净一词 · 词捕</h3>
+          <p>用系统文本索引找「跳过 / 跳過 / 略過 / 关闭广告」，一次跨进程调用就拿到候选。
+             「跳过 5」「5s 跳过」「5秒后跳过」都认。数字在相邻两帧递减（5→4）时还会记一条强确认——
+             数字在变才是真广告。不做任何配置也能跳，还会按每个应用的开屏习惯自适应：
+             没广告的降频省电，广告来得晚的延长等待。</p>
+        </div>
+        <div class="card">
+          <div class="ico">◎</div>
+          <h3>闪净一指 · 规则通道</h3>
+          <p>沿用 GKD 引擎的选择器与订阅生态，精确到节点、坐标、多步动作。
+             两条通道最后都经过同一个点击出口：跨通道去重，同一通道零等待。</p>
+        </div>
+      </div>
+      <div class="flow" aria-label="通道示意">
+        <span class="node">无障碍事件</span>
+        <span class="arrow">→</span>
+        <span class="node">一词 / 一指</span>
+        <span class="arrow">↘</span>
+        <span class="node hot">SkipDispatcher</span>
+        <span class="arrow">→</span>
+        <span class="node">点击</span>
+        <span class="arrow">→</span>
+        <span class="node">触发记录</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="speed">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>速度</h2>
+        <p>同样是「打开应用 → 广告消失」，这条路被砍短了几段。</p>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>环节</th><th>通常是怎样</th><th>这里</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>找节点</td><td>遍历整棵无障碍树，逐个读属性</td><td>系统文本索引，一次调用拿到候选</td></tr>
+            <tr><td>节点读取</td><td>每读一个属性跨一次线程</td><td>整段求值只跨一次线程</td></tr>
+            <tr><td>属性读取</td><td>每条规则都重新跨进程读同一棵树</td><td>一轮查询内共享属性快照</td></tr>
+            <tr><td>首次探测</td><td>等第一个无障碍事件</td><td>进入应用后 80 / 260 / 520 / 900 / 1400 ms 主动补探</td></tr>
+            <tr><td>事件合流</td><td>统一 100 ms</td><td>开屏期 32 ms，稳态 100 ms</td></tr>
+            <tr><td>多步规则</td><td>第二枪被当成另一个通道而排队</td><td>同一通道背靠背，实测 123 ms 间隔原样保留</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="checks" style="margin-top:22px">
+        <li><span class="dot">✓</span><span><b>不牺牲覆盖率</b>：文本索引扑空时（开屏这六秒内）会回退一次整树遍历，两条路都走。</span></li>
+        <li><span class="dot">✓</span><span><b>不牺牲正确性</b>：跨通道去重只挡"同一颗按钮 / 同一个落点"，不同位置从不互相拦。</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="battery">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>省电</h2>
+        <p>无障碍类应用最容易在后台偷偷烧 CPU。这里的取舍是：该快的时候快，不该动的时候一动不动。</p>
+      </div>
+      <ul class="checks">
+        <li><span class="dot">✓</span><span><b>整树兜底只在开屏窗口</b>：进入应用 6 秒后只走文本索引，不再为"这一页有没有跳过按钮"扫描上百个节点。</span></li>
+        <li><span class="dot">✓</span><span><b>事件分档节流</b>：开屏期 120 ms 一次，稳态 400 ms 一次 —— 广告页每秒几十条事件也不会把电池吃穿。</span></li>
+        <li><span class="dot">✓</span><span><b>缓存该缓的</b>：窗口根节点 250 ms、桌面包名、状态栏高度、一轮查询内的节点属性，都只取一次。</span></li>
+        <li><span class="dot">✓</span><span><b>没有常驻轮询</b>：不持有 WakeLock，不跑前台服务，不联网上报。没有事件就没有工作。</span></li>
+        <li><span class="dot">✓</span><span><b>整页否决</b>：页面里出现列表 / 网页容器就一个都不点 —— 既是省电，也是不误触信息流。</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>安装</h2>
+        <p>覆盖安装即可升级，设置与规则都会保留。</p>
+      </div>
+      <div class="cards" style="grid-template-columns:1fr 1fr">
+        <div class="card">
+          <h3>三步</h3>
+          <p style="line-height:2">
+            1. 下载 APK 并安装（首次需允许「安装未知来源应用」）<br />
+            2. 打开应用，按引导开启无障碍服务<br />
+            3. 「闪净一词」开箱可用、越用越懂你的应用；需要按规则点击时在订阅里添加规则
+          </p>
+        </div>
+        <div class="card">
+          <h3>版本与签名</h3>
+          <p style="line-height:1.9">
+            版本 <b style="color:var(--text)">v1.6.0</b>（code 41）<br />
+            签名证书 SHA-256：<br />
+            <code>9e019ec8e1d0ce2cc5b476feadc7e838c68a4e069447aed66d83b616a83db1f1</code>
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="sec-head"><h2>常见问题</h2></div>
+      <details>
+        <summary>为什么需要无障碍权限？</summary>
+        <p>「看到屏幕上的跳过按钮并点掉」这件事，只有无障碍服务能做到：它既能读节点树，也能代替手指点击。闪净只用它做这一件事，不读你的输入内容、不截屏、不上传任何数据。</p>
+      </details>
+      <details>
+        <summary>会不会在信息流里误点？</summary>
+        <p>不会。命中候选之后还有一道整页否决：页面里出现 RecyclerView / ListView / WebView / ScrollView / EditText 这类容器，就整页不处理 —— 信息流里的「跳过」通常是内容的一部分，点它就是误触。</p>
+      </details>
+      <details>
+        <summary>和 GKD 冲突吗？</summary>
+        <p>闪净包名是 <code>app.shanjing</code>，可以和 GKD 共存。但两者都开着无障碍、都去点同一个按钮并没有意义，建议二选一；闪净本身就内置了 GKD 的订阅规则能力。</p>
+      </details>
+      <details>
+        <summary>能跳过哪些广告？</summary>
+        <p>主要是应用启动时的开屏广告，以及文字是「跳过 / 关闭广告」这类的浮层。视频前贴片、信息流内嵌广告不在范围内 —— 那是另一类问题。</p>
+      </details>
+      <details>
+        <summary>收集什么数据？</summary>
+        <p>什么都不收集。没有账号、没有埋点、没有网络请求。触发记录只写在本机数据库里，删应用就没了。</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="#top" style="font-size:14px"><img src="icon.png" alt="" style="width:20px;height:20px;border-radius:6px" />闪净</a>
+        <div class="warn">
+          本项目基于 <a href="https://github.com/gkd-kit/gkd" target="_blank" rel="noopener" style="color:#9fb3a8">gkd-kit/gkd</a>
+          修改，遵循 GPL-3.0-only 开源。<br />
+          仅供学习交流，禁止用于商业或非法用途。
+        </div>
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/gkd-kit/gkd">上游源码</a>
+        <a href="releases">版本发布</a>
+        <a href="https://www.gnu.org/licenses/gpl-3.0.html">许可协议</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,174 @@
+package li.gkd.app.ui.navigation
+
+import androidx.navigation3.runtime.NavKey
+import kotlinx.serialization.Serializable
+import li.gkd.db.ActionLog
+
+enum class RouteTransition {
+    Standard,
+    Editor,
+}
+
+/**
+ * 所有路由都带同一套过渡。
+ *
+ * 2026-11-29：原来 Standard 返回空 map（=硬切，所以"应用列表没有动画"），
+ * Editor 是另一套竖直滑入。现在统一成 GkNavigationTransitions.standard，
+ * 页面切换手感一致，也不再出现"有的有动画、有的没有"。
+ */
+fun RouteTransition.toMetadata(): Map<String, Any> = GkNavigationTransitions.standard
+
+@Serializable
+sealed interface AppRoute : NavKey {
+    val transition: RouteTransition
+        get() = RouteTransition.Standard
+}
+
+@Serializable
+data class AppConfigRoute(
+    val appId: String,
+    val focusLog: ActionLog? = null,
+) : AppRoute
+
+@Serializable data object CompanionScopeAppListRoute : AppRoute
+
+@Serializable data object BlockA11yAppListRoute : AppRoute
+
+@Serializable
+data object EditBlockAppListRoute : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable data object PrivilegeServiceRoute : AppRoute
+
+@Serializable data class WebViewRoute(val initUrl: String) : AppRoute
+
+@Serializable
+data object ActionToastRoute : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable
+data object BlockA11ySetupRoute : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable data object HomeRoute : AppRoute
+
+@Serializable data object KeywordRoute : AppRoute
+
+/** 认词的应用名单：哪些应用参与认词（与 GKD 的屏蔽名单无关） */
+@Serializable data object KeywordAppRoute : AppRoute
+
+/** 应用策略：每个应用选双引擎 / 仅认词 / 仅规则 / 禁用 */
+@Serializable data object PolicyRoute : AppRoute
+
+/** 诊断日志：词捕最近做了什么决策 */
+@Serializable data object DiagRoute : AppRoute
+
+/** 本地规则总表：一指采集 + 手写，按应用合并 */
+@Serializable data object SjRuleListRoute : AppRoute
+
+/** 单个应用的本地规则：上面一指规则，下面手写规则组 */
+@Serializable
+data class SjAppRulesRoute(val appId: String) : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+/**
+ * 订阅规则管理。
+ *
+ * 原来它是首页内部的 tab（selectTab），现在入口挪到「闪净一指」页里，
+ * 改成正式路由，从一指页压栈进来、返回正好回到一指页。
+ */
+@Serializable data object SubsManageRoute : AppRoute
+
+/** 自定义规则编辑页；payload 是 SjRuleSpec 的 JSON，null 表示新建 */
+@Serializable
+data class SjRuleEditorRoute(val payload: String? = null) : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+
+
+@Serializable
+data object NotificationTextRoute : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable data object A11yEventLogRoute : AppRoute
+
+@Serializable
+data class ActionLogRoute(
+    val subsId: Long? = null,
+    val appId: String? = null,
+) : AppRoute
+
+@Serializable data object ActivityLogRoute : AppRoute
+
+@Serializable data object AboutRoute : AppRoute
+
+@Serializable data object AdvancedPageRoute : AppRoute
+
+@Serializable data object DebugSettingsRoute : AppRoute
+
+@Serializable data object MatchDebugRoute : AppRoute
+
+@Serializable data object ExternalCallsRoute : AppRoute
+
+@Serializable data object QuickSettingsTilesRoute : AppRoute
+
+@Serializable data object WorkModeRoute : AppRoute
+
+@Serializable
+data class CategoryEditorRoute(val subsId: Long, val categoryKey: Int? = null) : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable
+data class RuleExcludeEditorRoute(
+    val subsId: Long,
+    val groupKey: Int,
+    val appId: String? = null,
+) : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
+@Serializable
+data class SubsAppGroupListRoute(
+    val subsItemId: Long,
+    val appId: String,
+    val focusGroupKey: Int? = null,
+) : AppRoute
+
+@Serializable data class SubsAppListRoute(val subsItemId: Long) : AppRoute
+
+@Serializable data class SubsCategoryGroupRoute(val subsId: Long, val categoryKey: Int?) : AppRoute
+
+@Serializable data class SubsCategoryRoute(val subsItemId: Long) : AppRoute
+
+@Serializable
+data class SubsGlobalGroupExcludeRoute(val subsItemId: Long, val groupKey: Int) : AppRoute
+
+@Serializable
+data class SubsGlobalGroupListRoute(val subsItemId: Long, val focusGroupKey: Int? = null) : AppRoute
+
+@Serializable
+data class UpsertRuleGroupRoute(
+    val subsId: Long,
+    val groupKey: Int? = null,
+    val appId: String? = null,
+    val forward: Boolean = false,
+) : AppRoute {
+    override val transition
+        get() = RouteTransition.Editor
+}
+
