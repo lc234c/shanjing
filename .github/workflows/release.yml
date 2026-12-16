@@ -22,9 +22,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 本仓库是 Git SHA-256 对象格式；checkout 默认按 SHA-1 初始化工作区，
+    # 会导致 fetch 时报 "couldn't find remote ref <64位哈希>"（actions/checkout#1843）。
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
       - name: 检出源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 JDK 21
         uses: actions/setup-java@v4
