@@ -38,14 +38,15 @@ jobs:
 
       # Gradle Wrapper(9.8.2) 会自动下载；SDK 需补 compileSdk 37 / build-tools 37.0.0
       # 必须显式给 packages：默认列表含已被 Google 下架的 "tools"，
-      # cmdline-tools 16.x 上 sdkmanager 会报 "Failed to find package 'tools'" 直接退出
+      # cmdline-tools 16.x 上 sdkmanager 会报 "Failed to find package 'tools'" 直接退出。
+      # 平台包 id 是 android-37.0：Android 17 起改用主次版本，仓库里已无裸 android-37
       - name: 安装 Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;37.0.0'
+          packages: 'platform-tools build-tools;37.0.0 platforms;android-37.0'
 
       - name: 安装 SDK 组件
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: 解码签名 keystore
         env:
