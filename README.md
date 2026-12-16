@@ -1,7 +1,7 @@
 # 闪净
 
 <p align="center">
-  < alt="闪净" />
+  <img src="docs/icon.png" width="120" alt="闪净" />
 </p>
 
 <p align="center">

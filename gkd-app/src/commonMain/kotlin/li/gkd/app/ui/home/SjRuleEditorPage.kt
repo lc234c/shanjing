@@ -1,0 +1,503 @@
+/*
+ * 闪净 —— 基于 gkd-kit/gkd 修改 (GPL-3.0-only)
+ *
+ * 自定义规则编辑器。
+ *
+ * 三段式：归属 → 指纹 → 动作。
+ * 顶部一个「抓取」按钮：停在目标页面上点一下，直接把当前界面的按钮列出来，
+ * 选中哪个就用它的类名/文字/id/描述/位置把表单填满 —— 这是叮小跳最省事的地方，
+ * 也是必须保留的。
+ *
+ * 字段故意全部可见，不做"高级选项"折叠：这套规则的可控性就是它的卖点，
+ * 藏在二级菜单里反而让人不敢用。
+ */
+package li.gkd.app.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import li.gkd.app.sjrule.SjQuality
+import li.gkd.app.sjrule.SjRuleCodec
+import li.gkd.app.sjrule.SjRuleSpec
+import li.gkd.app.sjrule.SjRuleStore
+import li.gkd.app.sjrule.advice
+import li.gkd.app.sjrule.explain
+import li.gkd.app.sjrule.quality
+import li.gkd.app.sjrule.shortTitle
+import li.gkd.app.ui.MainViewModel
+import li.gkd.app.ui.navigation.SjRuleEditorRoute
+
+@Composable
+fun SjRuleEditorPage(route: SjRuleEditorRoute) {
+    val mainVm = MainViewModel.requireCurrent()
+    val original = remember(route) { SjRuleCodec.decode(route.payload) }
+    var spec by remember(route) {
+        mutableStateOf(
+            // 「不限次数」档里 0 和 1 都表示不限，统一归零，
+            // 免得输入框显示 1 而实际从不限次
+            (original ?: SjRuleSpec()).let { s ->
+                if (s.mechanismType == SjRuleSpec.MECHANISM_ALWAYS && s.frequency <= 1) {
+                    s.copy(frequency = 0)
+                } else {
+                    s
+                }
+            }
+        )
+    }
+    var errors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun update(block: (SjRuleSpec) -> SjRuleSpec) {
+        spec = block(spec)
+    }
+
+
+    SjPage(title = if (original == null) "新建一指" else "编辑一指", onBack = mainVm.navigator::pop) {
+        SjGroup("识别强度") {
+            val quality = spec.quality
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    quality.shortTitle,
+                    fontSize = 12.sp,
+                    color = androidx.compose.ui.graphics.Color.White,
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                when (quality) {
+                                    SjQuality.Strong -> SjColor.Green
+                                    SjQuality.Medium -> SjColor.Amber
+                                    SjQuality.Weak -> SjColor.Warn
+                                }
+                            )
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(quality.explain, fontSize = 12.sp, color = SjColor.TextMain)
+                    if (quality.advice.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(quality.advice, fontSize = 11.sp, color = SjColor.Foot)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        SjGroup(null) {
+            SjNote(
+                "改完点保存，立刻就生效。\n" +
+                    "想换目标按钮：回列表新建一条，再把这条删掉。"
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // ---------------------------------------------------------------- 归属
+        SjGroup("归属（哪个应用、哪个界面）") {
+            SjTextField(
+                label = "应用包名",
+                value = spec.packageName,
+                placeholder = "com.example.app",
+                onChange = { update { s -> s.copy(packageName = it.trim()) } },
+            )
+            SjTextField(
+                label = "界面 Activity（可空，空=整个应用）",
+                value = spec.activityName.orEmpty(),
+                placeholder = "com.example.app.SplashActivity",
+                onChange = { update { s -> s.copy(activityName = it.trim().ifBlank { null }) } },
+            )
+            SjNote("Activity 按前缀匹配，内部类、子类也能覆盖到。")
+        }
+
+        // ---------------------------------------------------------------- 指纹
+        Spacer(Modifier.height(10.dp))
+        SjGroup("指纹（长什么样）") {
+            SjTextField(
+                label = "文字 text",
+                value = spec.text.orEmpty(),
+                placeholder = "跳过",
+                onChange = { update { s -> s.copy(text = it.ifBlank { null }) } },
+            )
+            SjChoiceRow(
+                options =
+                    listOf(
+                        SjRuleSpec.TEXT_EXACT to "完全相同",
+                        SjRuleSpec.TEXT_CONTAINS to "包含",
+                        SjRuleSpec.TEXT_REGEX to "正则",
+                    ),
+                selected = spec.textType,
+                onSelect = { update { s -> s.copy(textType = it) } },
+            )
+            SjDivider()
+            SjTextField(
+                label = "资源 id",
+                value = spec.resId.orEmpty(),
+                placeholder = "com.example.app:id/skip",
+                onChange = { update { s -> s.copy(resId = it.trim().ifBlank { null }) } },
+            )
+            SjTextField(
+                label = "类名 className",
+                value = spec.className.orEmpty(),
+                placeholder = "android.widget.TextView",
+                onChange = { update { s -> s.copy(className = it.trim().ifBlank { null }) } },
+            )
+            SjTextField(
+                label = "内容描述 contentDescription",
+                value = spec.contentDescription.orEmpty(),
+                placeholder = "关闭广告",
+                onChange = { update { s -> s.copy(contentDescription = it.ifBlank { null }) } },
+            )
+            SjDivider()
+            SjTriChoice(
+                label = "clickable（只加分，不否决）",
+                value = spec.clickable,
+                onChange = { update { s -> s.copy(clickable = it) } },
+            )
+            SjTriChoice(
+                label = "longClickable",
+                value = spec.longClickable,
+                onChange = { update { s -> s.copy(longClickable = it) } },
+            )
+        }
+
+        // ---------------------------------------------------------------- 几何
+        Spacer(Modifier.height(10.dp))
+        SjGroup("几何（在哪、多大，按屏幕百分比）") {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                SjNumberField(
+                    label = "中心X%",
+                    value = spec.centerX,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(centerX = it) } },
+                )
+                SjNumberField(
+                    label = "中心Y%",
+                    value = spec.centerY,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(centerY = it) } },
+                )
+            }
+            Row(Modifier.padding(horizontal = 12.dp)) {
+                SjNumberField(
+                    label = "宽%",
+                    value = spec.width,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(width = it) } },
+                )
+                SjNumberField(
+                    label = "高%",
+                    value = spec.height,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(height = it) } },
+                )
+            }
+            SjNote(
+                "不填就不校验。容差：X ±15%、Y ±5%、宽高 ±5%。" +
+                    "强指纹（id/精确文字）命中时，几何只作警告不会否决。"
+            )
+        }
+
+        // ---------------------------------------------------------------- 行为
+        Spacer(Modifier.height(10.dp))
+        SjGroup("动作") {
+            SjChoiceRow(
+                options =
+                    listOf(
+                        SjRuleSpec.DO_CLICK to "点击",
+                        SjRuleSpec.DO_BACK to "返回键",
+                        SjRuleSpec.DO_LONG_CLICK to "长按",
+                        SjRuleSpec.DO_CLICK_POSITION to "坐标点击",
+                    ),
+                selected = spec.doType,
+                onSelect = { update { s -> s.copy(doType = it) } },
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        SjGroup("生效机制") {
+            SjChoiceFlow(
+                options =
+                    listOf(
+                        SjRuleSpec.MECHANISM_PAGE to "每个界面",
+                        SjRuleSpec.MECHANISM_APP to "本应用累计",
+                        SjRuleSpec.MECHANISM_ALWAYS to "不限次数",
+                        SjRuleSpec.MECHANISM_PROPERTY to "只匹配不点",
+                    ),
+                selected = spec.mechanismType,
+                onSelect = { picked ->
+                    update { s ->
+                        when {
+                            // 进「不限次数」：次数归零，输入框显示“不限”
+                            picked == SjRuleSpec.MECHANISM_ALWAYS -> s.copy(
+                                mechanismType = picked,
+                                frequency = if (s.mechanismType == picked) s.frequency else 0,
+                            )
+                            // 从「不限次数」退回来：恢复默认一次
+                            s.frequency <= 0 -> s.copy(mechanismType = picked, frequency = 1)
+                            else -> s.copy(mechanismType = picked)
+                        }
+                    }
+                },
+            )
+            SjDivider()
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                SjNumberField(
+                    label = "延迟(ms)",
+                    value = spec.delayTime.toInt(),
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(delayTime = (it ?: 0).toLong()) } },
+                )
+                SjNumberField(
+                    label = "次数上限",
+                    value = spec.frequency.takeIf { it > 0 },
+                    placeholder =
+                        if (spec.mechanismType == SjRuleSpec.MECHANISM_ALWAYS) "不限" else "1",
+                    enabled = spec.frequencyEditable,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(frequency = it ?: 0) } },
+                )
+            }
+            Row(Modifier.padding(horizontal = 12.dp)) {
+                SjNumberField(
+                    label = "两次间隔(ms)",
+                    value = spec.actionCdTime.toInt().takeIf { it > 0 },
+                    placeholder = "不限制",
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(actionCdTime = (it ?: 0).toLong()) } },
+                )
+                Column(Modifier.weight(1f).padding(top = 20.dp)) {
+                    Text(
+                        cdSummary(spec),
+                        fontSize = 11.sp,
+                        color = SjColor.Foot,
+                        lineHeight = 15.sp,
+                    )
+                }
+            }
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    spec.mechanismHint,
+                    fontSize = 11.5.sp,
+                    color = SjColor.TextSub,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
+
+        // ---------------------------------------------------------------- 其它
+        Spacer(Modifier.height(10.dp))
+        SjGroup(null) {
+            SjTextField(
+                label = "备注（会显示在一指列表里）",
+                value = spec.remark.orEmpty(),
+                placeholder = "例如：开屏 5 秒跳过",
+                onChange = { update { s -> s.copy(remark = it.ifBlank { null }) } },
+            )
+            SjDivider()
+            SjSwitchRow(
+                title = "启用这一指",
+                checked = spec.status,
+                onText = "启用",
+                offText = "停用",
+            ) { on -> update { s -> s.copy(status = on) } }
+        }
+
+        if (errors.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            SjGroup(null) {
+                Column(Modifier.padding(16.dp)) {
+                    errors.forEach { error ->
+                        Text("· $error", fontSize = 12.sp, color = SjColor.Warn)
+                    }
+                }
+            }
+        }
+        note?.let {
+            Spacer(Modifier.height(10.dp))
+            SjNote(it)
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(SjColor.Green)
+                .clickable {
+                    val localErrors = spec.validate()
+                    if (localErrors.isNotEmpty()) {
+                        errors = localErrors
+                        return@clickable
+                    }
+                    scope.launch {
+                        val result = SjRuleStore.upsert(spec, original)
+                        if (result.isEmpty()) {
+                            mainVm.navigator.pop()
+                        } else {
+                            errors = result
+                        }
+                    }
+                }
+                .padding(vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text("保存", fontSize = 15.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+// ---------------------------------------------------------------------------- 小组件
+
+@Composable
+private fun SjTextField(
+    label: String,
+    value: String,
+    placeholder: String = "",
+    onChange: (String) -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Text(label, fontSize = 11.sp, color = SjColor.TextSub)
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 14.sp),
+            placeholder = { Text(placeholder, fontSize = 13.sp, color = SjColor.Foot) },
+        )
+    }
+}
+
+@Composable
+private fun SjNumberField(
+    label: String,
+    value: Int?,
+    modifier: Modifier = Modifier,
+    placeholder: String = "不校验",
+    enabled: Boolean = true,
+    onChange: (Int?) -> Unit,
+) {
+    Column(modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            color = if (enabled) SjColor.TextSub else SjColor.Foot,
+        )
+        OutlinedTextField(
+            value = value?.toString().orEmpty(),
+            onValueChange = { text ->
+                val digits = text.filter { it.isDigit() }
+                onChange(digits.toIntOrNull())
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            enabled = enabled,
+            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 14.sp),
+            placeholder = { Text(placeholder, fontSize = 12.sp, color = SjColor.Foot) },
+        )
+    }
+}
+
+/** 三态布尔：不校验 / 是 / 否 */
+@Composable
+private fun SjTriChoice(
+    label: String,
+    value: Boolean?,
+    onChange: (Boolean?) -> Unit,
+) {
+    Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)) {
+        Text(label, fontSize = 13.sp, color = SjColor.TextMain)
+        Spacer(Modifier.height(6.dp))
+        Row {
+            SjChip("不校验", value == null) { onChange(null) }
+            SjChip("是", value == true) { onChange(true) }
+            SjChip("否", value == false) { onChange(false) }
+        }
+    }
+}
+
+@Composable
+private fun SjChoiceRow(
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        options.forEach { (value, text) ->
+            SjChip(text, value == selected) { onSelect(value) }
+        }
+    }
+}
+
+/** 四档文案变长后一行放不下，这里允许换行 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SjChoiceFlow(
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    FlowRow(
+        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEach { (value, text) ->
+            SjChip(text, value == selected) { onSelect(value) }
+        }
+    }
+}
+
+/** 两次间隔旁边的一句话：填了次数时顺手估个耗时，免得 5 次在半秒里点完 */
+private fun cdSummary(spec: SjRuleSpec): String {
+    val cd = spec.actionCdTime
+    if (cd <= 0) return "留空 = 命中就点，\n中间不等待"
+    val times = spec.frequency
+    if (times <= 1) return "两次之间\n至少隔 ${cd}ms"
+    val seconds = ((times - 1).toLong() * cd + 999) / 1000
+    return "约 $seconds 秒\n点完 $times 次"
+}
+
+@Composable
+private fun SjChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text,
+        fontSize = 12.sp,
+        color = if (selected) androidx.compose.ui.graphics.Color.White else SjColor.TextSub,
+        modifier =
+            Modifier
+                .padding(end = 6.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) SjColor.Green else SjColor.Line)
+                .clickable { onClick() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}

@@ -1,0 +1,189 @@
+/*
+ * 闪净 —— 基于 gkd-kit/gkd 修改 (GPL-3.0-only)
+ *
+ * 叮小跳式自定义规则：数据模型。
+ *
+ * 这套规则不是 selector 表达式，而是「归属 + 指纹 + 几何 + 行为」四组字段，
+ * 字段与叮小跳（com.microfield.dingskip）的 Rule 实体一一对应：
+ *
+ *   归属   packageName / activityName        —— 强绑定，先于一切指纹判定
+ *   指纹   className / text / resId /
+ *          contentDescription /
+ *          clickable / longClickable         —— 任意组合，空字段不参与
+ *   几何   centerX / centerY / width / height —— 屏幕百分比（0..100）
+ *   行为   doType / mechanismType /
+ *          delayTime / actionCdTime /
+ *          frequency / status                —— 点/返回/长按/坐标 + 完成机制
+ *
+ * 几何值统一用「整数百分比」，与叮小跳数据库存的值同量纲，导入时不用换算；
+ * 判定时按屏幕尺寸还原成像素，容差见 [SjMatcher]。
+ *
+ * 之所以不编译成 selector：selector 是「精确表达式」，一个属性变化整条规则就
+ * 失效；这套规则的价值恰恰在于「强身份命中即可、其余字段只做参考」的降级匹配。
+ */
+package li.gkd.app.sjrule
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class SjRuleSpec(
+    /** 归属：应用包名，必填 */
+    val packageName: String = "",
+    /** 归属：Activity 全名；null/空表示整个应用内生效 */
+    val activityName: String? = null,
+    // ---------------------------------------------------------------- 指纹
+    val className: String? = null,
+    val text: String? = null,
+    val resId: String? = null,
+    val contentDescription: String? = null,
+    val clickable: Boolean? = null,
+    val longClickable: Boolean? = null,
+    // ---------------------------------------------------------------- 几何
+    /** 中心点 X，屏幕宽度百分比 0..100 */
+    val centerX: Int? = null,
+    /** 中心点 Y，屏幕高度百分比 0..100 */
+    val centerY: Int? = null,
+    /** 宽度，屏幕宽度百分比 0..100 */
+    val width: Int? = null,
+    /** 高度，屏幕高度百分比 0..100 */
+    val height: Int? = null,
+    // ---------------------------------------------------------------- 行为
+    val doType: Int = DO_CLICK,
+    val mechanismType: Int = MECHANISM_PAGE,
+    /** 命中后延迟多久动作（毫秒） */
+    val delayTime: Long = 0L,
+    /** 两次动作之间的间隔（毫秒）；0 表示不限制 */
+    val actionCdTime: Long = 0L,
+    /** 生效次数上限；0 表示不限制（只在「不限次数」档用得着） */
+    val frequency: Int = 1,
+    /** 规则开关 */
+    val status: Boolean = true,
+    /** text 的比对方式，见 TEXT_* */
+    val textType: Int = TEXT_EXACT,
+    /** 用户备注，只用于展示 */
+    val remark: String? = null,
+) {
+    // ------------------------------------------------------------------ 计算属性
+    val hasIdentity: Boolean
+        get() = !className.isNullOrEmpty() ||
+            !text.isNullOrEmpty() ||
+            !resId.isNullOrEmpty() ||
+            !contentDescription.isNullOrEmpty()
+
+    val hasGeometry: Boolean
+        get() = centerX != null || centerY != null || width != null || height != null
+
+    /** 只有坐标、没有任何指纹：只能靠几何定位，命中率低但必须允许（用户手画的点） */
+    val isGeometryOnly: Boolean
+        get() = !hasIdentity && hasGeometry
+
+    val doTypeText: String
+        get() =
+            when (doType) {
+                DO_CLICK -> "点击"
+                DO_BACK -> "返回键"
+                DO_LONG_CLICK -> "长按"
+                DO_CLICK_POSITION -> "坐标点击"
+                else -> "点击"
+            }
+
+    val mechanismText: String
+        get() =
+            when (mechanismType) {
+                MECHANISM_PROPERTY -> "只匹配不点"
+                MECHANISM_PAGE -> "每个界面"
+                MECHANISM_APP -> "本应用累计"
+                MECHANISM_ALWAYS -> "不限次数"
+                else -> "每个界面"
+            }
+
+    /** 档位的一句话解释，编辑器里显示在输入框下面 */
+    val mechanismHint: String
+        get() =
+            when (mechanismType) {
+                MECHANISM_PROPERTY -> "只算命中、记进触发记录，不动屏幕。用来验证指纹准不准。"
+                MECHANISM_PAGE -> "换一个界面就重新计数，每个界面各点 N 次。"
+                MECHANISM_APP -> "整个应用累计 N 次，翻页不清零；切到别的应用再回来才重置。"
+                MECHANISM_ALWAYS -> "在这个应用里一直点，直到界面没了；次数留空就是真的不限制。"
+                else -> ""
+            }
+
+    /** 次数上限是否可填：「只匹配不点」不执行动作，填了也没意义 */
+    val frequencyEditable: Boolean
+        get() = mechanismType != MECHANISM_PROPERTY
+
+    /** 次数上限的显示值：0 表示不限 */
+    val frequencyText: String
+        get() = if (frequency <= 0) "不限" else frequency.toString()
+
+    /** 一行摘要，列表里显示 */
+    fun summary(): String {
+        val parts = mutableListOf<String>()
+        if (!text.isNullOrEmpty()) parts += if (textType == TEXT_CONTAINS) "文字包含「$text」" else "文字「$text」"
+        if (!resId.isNullOrEmpty()) parts += "id=$resId"
+        if (!className.isNullOrEmpty()) parts += className.substringAfterLast('.')
+        if (!contentDescription.isNullOrEmpty()) parts += "描述「$contentDescription」"
+        if (parts.isEmpty() && hasGeometry) parts += "位置 ${centerX ?: "-"}%,${centerY ?: "-"}%"
+        if (parts.isEmpty()) return "空规则"
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * 保存前的自检。返回空表示可以落库。
+     *
+     * 规则引擎要求「至少一个身份字段」或「至少一个几何字段」，两者都没有的规则
+     * 会匹配整棵树的第一个节点，那一定是误触，所以直接拒绝。
+     */
+    fun validate(): List<String> {
+        val errors = mutableListOf<String>()
+        if (packageName.isBlank()) errors += "缺少应用包名"
+        if (!hasIdentity && !hasGeometry) errors += "至少要填一个指纹字段或一个几何字段"
+        if (hasGeometry) {
+            for ((name, value) in
+                listOf(
+                    "中心X" to centerX,
+                    "中心Y" to centerY,
+                    "宽度" to width,
+                    "高度" to height,
+                )) {
+                if (value != null && (value < 0 || value > 100)) {
+                    errors += "$name 必须在 0..100 之间"
+                }
+            }
+        }
+        if (doType !in DO_CLICK..DO_CLICK_POSITION) errors += "未知的动作类型 $doType"
+        if (mechanismType !in MECHANISM_PROPERTY..MECHANISM_ALWAYS) errors += "未知的生效机制 $mechanismType"
+        if (textType !in TEXT_EXACT..TEXT_REGEX) errors += "未知的文字比对方式 $textType"
+        val textValue = text
+        if (textType == TEXT_REGEX && !textValue.isNullOrEmpty()) {
+            val ok = runCatching { Regex(textValue) }.isSuccess
+            if (!ok) errors += "正则表达式写法有误"
+        }
+        if (delayTime < 0) errors += "延迟不能为负"
+        if (actionCdTime < 0) errors += "两次间隔不能为负"
+        if (frequency < 0) errors += "次数不能为负"
+        if (doType == DO_CLICK_POSITION && (centerX == null || centerY == null)) {
+            errors += "坐标点击需要同时填中心 X 与中心 Y"
+        }
+        return errors
+    }
+
+    /** 复制一份并清掉几何字段（用户从「抓取」切到「手填」时用） */
+    fun withoutGeometry(): SjRuleSpec = copy(centerX = null, centerY = null, width = null, height = null)
+
+    companion object {
+        const val DO_CLICK = 0
+        const val DO_BACK = 1
+        const val DO_LONG_CLICK = 2
+        const val DO_CLICK_POSITION = 3
+
+        const val MECHANISM_PROPERTY = 0
+        const val MECHANISM_PAGE = 1
+        const val MECHANISM_APP = 2
+        const val MECHANISM_ALWAYS = 3
+
+        const val TEXT_EXACT = 0
+        const val TEXT_CONTAINS = 1
+        const val TEXT_REGEX = 2
+    }
+}

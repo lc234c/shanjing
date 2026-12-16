@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 闪净：闪电（与桌面图标同源），用于通知栏小图标与快捷磁贴 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M13.6,2.2 L4.4,13.5 L10.9,13.5 L9.9,21.8 L19.3,10.4 L13.0,10.4 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
