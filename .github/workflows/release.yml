@@ -102,8 +102,34 @@ jobs:
           path: shanjing-*.apk
           if-no-files-found: error
 
-      - name: 创建 GitHub Release
+      # 手动发布时（网页建 Release 并自带同名 APK）发布动作会顺带打出标签，
+      # 又触发本 workflow。此时若再上传同名附件会跟手动包撞车、报 HttpError，
+      # 所以先看 Release 上有没有同名安装包，有就跳过上传，保留手动包。
+      - name: 检查 Release 是否已有同名安装包
+        id: release_asset
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          WORKFLOW_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="shanjing-${VERSION}.apk"
+          code=$(curl -sS -o /tmp/release.json -w '%{http_code}' \
+            -H "Authorization: Bearer $WORKFLOW_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}")
+          exists=false
+          if [ "$code" = "200" ]; then
+            exists=$(APK_ASSET_NAME="$NAME" python3 -c 'import json,os; rel=json.load(open("/tmp/release.json")); print("true" if any(a.get("name")==os.environ["APK_ASSET_NAME"] for a in rel.get("assets") or []) else "false")')
+          fi
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          if [ "$exists" = "true" ]; then
+            echo "::notice::Release 上已有 $NAME（手动上传的包），跳过自动上传，不覆盖手动附件"
+          else
+            echo "Release 上暂无 $NAME，继续自动上传"
+          fi
+
+      - name: 创建 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') && steps.release_asset.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: shanjing-*.apk
