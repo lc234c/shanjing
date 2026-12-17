@@ -74,11 +74,11 @@ fun DiagPage() {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjNote("保留最近 200 条，重启闪净后仍在。用来回答「刚才那个应用为什么没跳」。")
 
         if (summary.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             SjGroup("词捕 · 按应用") {
                 summary.take(5).forEachIndexed { index, item ->
                     if (index > 0) SjDivider()
@@ -115,7 +115,7 @@ fun DiagPage() {
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         if (entries.isEmpty()) {
             SjNote("还没有记录。去一个有开屏广告的应用里试一下，再回来这里看。")
         } else {

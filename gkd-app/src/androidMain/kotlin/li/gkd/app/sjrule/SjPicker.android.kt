@@ -57,6 +57,10 @@ import li.gkd.app.util.ToastUtils
 
 actual fun startFingerRulePicker(): String? = SjPickerController.start()
 
+/** 失效规则重选修复：采集后覆盖这条旧规则，而不是新建。 */
+actual fun startFingerRuleReplace(spec: SjRuleSpec): String? =
+    SjPickerController.startReplace(spec)
+
 /** 主色，与 SjColor.Green 保持一致（这里是原生 View 侧，不能引用 Compose 配色） */
 private const val ACCENT = 0xFF1B713D.toInt()
 
@@ -129,13 +133,41 @@ object SjPickerController {
     private var bubble: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var overlay: PickerOverlay? = null
+    /** 点小圆钮后要做的事。一指=打开框选，工具箱=抓树/试运行。两者共用同一个悬浮球外壳。 */
+    private var onBubbleTap: (() -> Unit)? = null
+    /** 重选修复：非空时，框选确认后覆盖这条旧规则而不是新建。 */
+    private var pendingReplace: SjRuleSpec? = null
 
-    private val dismiss = Runnable {
-        removeBubble()
-        ToastUtils.show("选控件已收起，需要时再点「＋」")
+    /** 一指采集：复用悬浮球外壳，点球后进入框选（行为与旧版一致）。 */
+    fun start(): String? {
+        pendingReplace = null
+        onBubbleTap = { openPicker() }
+        return startBubble("已就绪：切到目标应用、滚到能看到按钮的位置，再点小圆钮；不想要了长按圆钮关闭")
     }
 
-    fun start(): String? {
+    /**
+     * 失效规则重选修复：复用同一个悬浮球，采到的新规则覆盖 [original]。
+     * 用户从编辑器点「重新点选替换」进来，选完即原位替换，不产生重复规则。
+     */
+    fun startReplace(original: SjRuleSpec): String? {
+        pendingReplace = original
+        onBubbleTap = { openPicker() }
+        return startBubble("重选修复：切到目标应用、点小圆钮重新框选按钮，确认后覆盖旧规则；长按圆钮取消")
+    }
+
+    /**
+     * 规则编写助手：复用同一个悬浮球外壳，点球后执行注入的回调。
+     * [readyHint] 是启动提示，[onTap] 是点球动作（抓树 / 试运行）。
+     */
+    fun startTool(readyHint: String, onTap: () -> Unit): String? {
+        // 工具箱的点球只做「抓当前屏幕 / 试运行」，不像一指那样进框选，
+        // 所以球必须留着：用户可以连续点球抓多页，抓完切回闪净看结果。
+        // 关闭统一走长按（见 attachDrag），这里绝不能移除球。
+        onBubbleTap = { onTap() }
+        return startBubble(readyHint)
+    }
+
+    private fun startBubble(readyHint: String): String? {
         val svc = A11yService.instance ?: return "无障碍服务没在运行，请先到「设置 → 无障碍」开启"
         service = svc
         if (overlay != null) return null
@@ -146,9 +178,7 @@ object SjPickerController {
         return runCatching { addBubble(svc) }
             .fold(
                 onSuccess = {
-                    handler.removeCallbacks(dismiss)
-                    handler.postDelayed(dismiss, 120_000L)
-                    ToastUtils.show("已就绪：切到目标应用、滚到能看到按钮的位置，再点小圆钮")
+                    ToastUtils.show(readyHint)
                     null
                 },
                 onFailure = { "打开小圆钮失败：${it.message}" },
@@ -187,13 +217,19 @@ object SjPickerController {
                     }
                 elevation = svc.dp(8).toFloat()
             }
-        attachDrag(view, params, svc) { openPicker() }
+        attachDrag(view, params, svc) { onBubbleTap?.invoke() }
         svc.wm.addView(view, params)
         bubble = view
         bubbleParams = params
     }
 
-    /** 拖动 + 轻点两用：位移超过 touchSlop 就算拖动，松手在阈值内算点击 */
+    /**
+     * 拖动 + 轻点 + 长按三用：
+     *   · 位移超过 touchSlop → 拖动；
+     *   · 按住超过 550ms 不松手 → 关闭小圆钮（不触发动作）；
+     *   · 松手时既没拖动也没长按 → 轻点，执行 [onClick]。
+     * 长按给了用户一个"不触发抓树/框选、直接收球"的退出方式。
+     */
     private fun attachDrag(
         view: View,
         params: WindowManager.LayoutParams,
@@ -201,11 +237,19 @@ object SjPickerController {
         onClick: () -> Unit,
     ) {
         val slop = svc.dp(6)
+        val longPressMs = 550L
         var downX = 0f
         var downY = 0f
         var originX = 0
         var originY = 0
         var moved = false
+        var longPressed = false
+        val longPress =
+            Runnable {
+                longPressed = true
+                removeBubble()
+                ToastUtils.show("小圆钮已关闭")
+            }
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -214,12 +258,18 @@ object SjPickerController {
                     originX = params.x
                     originY = params.y
                     moved = false
+                    longPressed = false
+                    handler.removeCallbacks(longPress)
+                    handler.postDelayed(longPress, longPressMs)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
-                    if (!moved && abs(dx) + abs(dy) > slop) moved = true
+                    if (!moved && abs(dx) + abs(dy) > slop) {
+                        moved = true
+                        handler.removeCallbacks(longPress)
+                    }
                     if (moved) {
                         val (sw, sh) = svc.screenSize()
                         params.x = (originX + dx).coerceIn(0, (sw - params.width).coerceAtLeast(0))
@@ -229,7 +279,12 @@ object SjPickerController {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) onClick()
+                    handler.removeCallbacks(longPress)
+                    if (!moved && !longPressed) onClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPress)
                     true
                 }
                 else -> false
@@ -248,7 +303,6 @@ object SjPickerController {
 
     private fun openPicker() {
         val svc = service ?: return
-        handler.removeCallbacks(dismiss)
         val fg = currentFingerForeground()
         if (fg == null || fg.appId.isBlank()) {
             ToastUtils.show("没读到当前应用，先把目标应用切到前台")
@@ -264,12 +318,16 @@ object SjPickerController {
             return
         }
         removeBubble()
+        val replacing = pendingReplace
+        pendingReplace = null
         val layer =
-            PickerOverlay(svc, fg, targets) {
+            PickerOverlay(svc, fg, targets, replacing) {
                 overlay = null
             }
         overlay = layer
         layer.show()
+        // A1：进框选当场给一句明确反馈，解决"点了球、球没了、不知道发生了什么"。
+        ToastUtils.show("已进入框选：点目标按钮，点顶部「取消」退出")
     }
 
     /**
@@ -409,6 +467,7 @@ private class PickerOverlay(
     private val svc: A11yService,
     private val fg: SjForeground,
     initialTargets: List<PickTarget>,
+    private val replaceOriginal: SjRuleSpec? = null,
     private val onClosed: () -> Unit,
 ) {
     private val wm = svc.wm
@@ -425,6 +484,7 @@ private class PickerOverlay(
     private val hint = TextView(svc)
     private val chipOnly = TextView(svc)
     private val chipAll = TextView(svc)
+    private val cancelChip = TextView(svc)
     private val sheet = LinearLayout(svc)
     private val done = LinearLayout(svc)
     private val side = LinearLayout(svc)
@@ -462,10 +522,13 @@ private class PickerOverlay(
         topBox.gravity = Gravity.CENTER_HORIZONTAL
 
         hint.apply {
-            text = "点一下你要自动点的那个按钮"
+            // 两行强引导：第一行说做什么，第二行告诉用户选错了怎么退出，
+            // 避免用户进框选后不知道发生了什么、也不敢乱点。
+            text = "点一下要自动点的按钮\n点「取消」退出，不会误建规则"
             textSize = 13f
             setTextColor(Color.WHITE)
-            setPadding(svc.dp(14), svc.dp(8), svc.dp(14), svc.dp(8))
+            gravity = Gravity.CENTER
+            setPadding(svc.dp(14), svc.dp(9), svc.dp(14), svc.dp(9))
             background = roundBg(0xCC1A1A1A.toInt(), svc.dp(18).toFloat())
             elevation = svc.dp(4).toFloat()
         }
@@ -493,6 +556,21 @@ private class PickerOverlay(
         }
         bar.addView(chipOnly, LinearLayout.LayoutParams(-2, -2))
         bar.addView(chipAll, LinearLayout.LayoutParams(-2, -2))
+        // 常驻「取消」：和筛选同一条黑底，但用暖色区分，选中节点后仍可见
+        // （选中时 hint 会隐藏、右下角 ✕ 也会隐藏，顶部取消是唯一明确的退出入口）。
+        cancelChip.apply {
+            text = "✕ 取消"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFB4A2.toInt())
+            setPadding(svc.dp(12), svc.dp(6), svc.dp(12), svc.dp(6))
+            isClickable = true
+            setOnClickListener { close() }
+        }
+        bar.addView(
+            cancelChip,
+            LinearLayout.LayoutParams(-2, -2).apply { leftMargin = svc.dp(4) },
+        )
 
         topBox.addView(hint, LinearLayout.LayoutParams(-2, -2))
         topBox.addView(
@@ -649,7 +727,7 @@ private class PickerOverlay(
             setOnClickListener { toParent() }
         }
         confirmBtn.apply {
-            text = "添加一指"
+            text = if (replaceOriginal == null) "添加一指" else "替换一指"
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -915,13 +993,14 @@ private class PickerOverlay(
         confirmBtn.isEnabled = false
         confirmBtn.text = "保存中…"
         val spec = buildSpec(picked)
+        val original = replaceOriginal
         appScope.launch {
             val errors =
-                runCatching { SjRuleStore.upsert(spec) }
+                runCatching { SjRuleStore.upsert(spec, original) }
                     .getOrElse { listOf(it.message ?: "保存失败") }
             saving = false
             confirmBtn.isEnabled = true
-            confirmBtn.text = "添加一指"
+            confirmBtn.text = if (original == null) "添加一指" else "替换一指"
             if (errors.isEmpty()) {
                 showDone(picked)
             } else {

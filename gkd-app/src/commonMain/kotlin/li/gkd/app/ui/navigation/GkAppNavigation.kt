@@ -13,6 +13,7 @@ import li.gkd.app.ui.home.PolicyPage
 import li.gkd.app.ui.home.SjRuleEditorPage
 import li.gkd.app.ui.home.SjAppRulesPage
 import li.gkd.app.ui.home.SjRuleListPage
+import li.gkd.app.ui.home.SelectorToolboxPage
 import li.gkd.app.ui.home.NotificationTextPage
 import li.gkd.app.ui.home.subsManageRoutePage
 import li.gkd.app.ui.settings.AboutPage
@@ -66,6 +67,7 @@ fun GkAppNavigation() {
                 KeywordAppRoute -> PolicyPage()
                 DiagRoute -> DiagPage()
                 SjRuleListRoute -> SjRuleListPage()
+                SelectorToolboxRoute -> SelectorToolboxPage()
                 is SjAppRulesRoute -> SjAppRulesPage(route)
                 SubsManageRoute -> subsManageRoutePage()
                 is SjRuleEditorRoute -> SjRuleEditorPage(route)

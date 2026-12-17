@@ -48,8 +48,10 @@ import li.gkd.app.sjrule.advice
 import li.gkd.app.sjrule.explain
 import li.gkd.app.sjrule.quality
 import li.gkd.app.sjrule.shortTitle
+import li.gkd.app.sjrule.startFingerRuleReplace
 import li.gkd.app.ui.MainViewModel
 import li.gkd.app.ui.navigation.SjRuleEditorRoute
+import li.gkd.app.util.ToastUtils
 
 @Composable
 fun SjRuleEditorPage(route: SjRuleEditorRoute) {
@@ -113,9 +115,44 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
         Spacer(Modifier.height(10.dp))
         SjGroup(null) {
             SjNote(
-                "改完点保存，立刻就生效。\n" +
-                    "想换目标按钮：回列表新建一条，再把这条删掉。"
+                if (original == null) {
+                    "改完点保存，立刻就生效。"
+                } else {
+                    "改完点保存，立刻就生效。\n" +
+                        "按钮换了位置或应用改版失效了？不用删了重建，直接重新点选覆盖这一条。"
+                }
             )
+            // 失效修复（S17）：只在编辑已有规则时出现，采到的新按钮原位覆盖，不产生重复规则
+            if (original != null) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SjColor.IconBg)
+                        .clickable {
+                            val reason = startFingerRuleReplace(original)
+                            if (reason != null) {
+                                ToastUtils.show(reason)
+                            } else {
+                                mainVm.navigator.pop()
+                                ToastUtils.show("切到目标应用，点小圆钮重新框选按钮")
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "重新点选替换",
+                        fontSize = 13.sp,
+                        color = SjColor.Green,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("›", fontSize = 18.sp, color = SjColor.Foot)
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
 

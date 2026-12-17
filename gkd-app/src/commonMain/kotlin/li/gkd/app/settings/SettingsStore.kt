@@ -121,6 +121,14 @@ data class SettingsStore(
     @SerialName("a11yAppGroupType") val serviceScopeAppGroupType: Int = appGroupType,
     val subsExcludeAppGroupType: Int = appGroupType,
     val showDisabledRule: Boolean = true,
+    // 应用策略页筛选状态：持久化下来，下次进入保留上次选择。
+    // 模式/规则用枚举名存字符串，枚举增删不会因序号错位。
+    val policySort: Int = AppSort.ByAppName.value,
+    val policyGroupType: Int = AppGroupFlags.User,
+    val policyModeFilter: String = "ALL",
+    val policyRuleFilter: String = "ALL",
+    // 规则编写助手上次停留的 Tab，默认节点树；存枚举名避免序号错位。
+    val selectorToolTab: String = "TREE",
 ) {
     val useA11y
         get() = automatorMode == AutomatorMode.A11y.value

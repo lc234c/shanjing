@@ -156,7 +156,7 @@ fun SjGroup(
     Column(Modifier.fillMaxWidth()) {
         if (!title.isNullOrEmpty()) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 14.dp, bottom = 6.dp),
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 10.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

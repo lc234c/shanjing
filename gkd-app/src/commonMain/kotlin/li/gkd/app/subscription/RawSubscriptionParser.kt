@@ -1,6 +1,7 @@
 package li.gkd.app.subscription
 
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import li.gkd.app.sjrule.SjRuleSpec
 import li.gkd.app.subscription.RawSubscription.IntegerMatcher
 import li.gkd.app.subscription.RawSubscription.Position
 import li.gkd.app.subscription.RawSubscription.RawApp
@@ -323,6 +325,13 @@ private class Parser {
             forcedTime = getLong(jsonObject, "forcedTime"),
             priorityTime = getLong(jsonObject, "priorityTime"),
             priorityActionMaximum = getInt(jsonObject, "priorityActionMaximum"),
+            // 闪净一指：这条规则若由点选生成，会带一个 lx 指纹对象。
+            // 必须在这里读回来，否则本地订阅每次落盘重载都会把一指规则误判成手写规则。
+            lx =
+                jsonObject["lx"]?.let { element ->
+                    if (element is JsonNull) null
+                    else runCatching { json.decodeFromJsonElement<SjRuleSpec>(element) }.getOrNull()
+                },
         )
     }
 

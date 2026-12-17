@@ -41,8 +41,8 @@ import li.gkd.app.ui.home.SjPage
 import li.gkd.app.ui.home.SjRow
 
 private const val GKD_REPO = "https://github.com/gkd-kit/gkd"
-private const val LEITT_REPO = "https://github.com/leihaogit/leitt"
 private const val LINGXI_REPO = "https://github.com/zhaodebing/lingxi-jump"
+private const val SHANJING_REPO = "https://github.com/lc234c/shanjing"
 
 @Composable
 fun AboutPage() {
@@ -77,6 +77,10 @@ fun AboutPage() {
             SjRow("包名", META.appId)
             SjDivider()
             SjRow("内核", "GKD 1.13.2 · GPL-3.0")
+            SjDivider()
+            SjRow("开源仓库", "github.com/lc234c/shanjing", chevron = true) {
+                mainVm.navigator.openWebPage(SHANJING_REPO)
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -88,10 +92,6 @@ fun AboutPage() {
             SjDivider()
             SjRow("灵犀跳跃", "github.com/zhaodebing/lingxi-jump", chevron = true) {
                 mainVm.navigator.openWebPage(LINGXI_REPO)
-            }
-            SjDivider()
-            SjRow("雷跳跳", "github.com/leihaogit/leitt", chevron = true) {
-                mainVm.navigator.openWebPage(LEITT_REPO)
             }
         }
 

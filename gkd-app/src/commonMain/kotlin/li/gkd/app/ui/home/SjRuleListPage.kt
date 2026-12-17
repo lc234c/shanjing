@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import li.gkd.app.app.AppInfoRepository
+import li.gkd.app.network.LocalNetworkUrls
 import li.gkd.app.sjrule.SjRuleStore
 import li.gkd.app.sjrule.LocalRuleGroup
 import li.gkd.app.sjrule.startFingerRulePicker
@@ -75,6 +76,7 @@ import li.gkd.app.ui.component.GkMenuItemCheckbox
 import li.gkd.app.ui.component.GkMenuItemRadioButton
 import li.gkd.app.ui.component.GkSwitch
 import li.gkd.app.ui.navigation.SjAppRulesRoute
+import li.gkd.app.ui.navigation.SelectorToolboxRoute
 import li.gkd.app.ui.navigation.SubsManageRoute
 import li.gkd.app.ui.navigation.UpsertRuleGroupRoute
 import li.gkd.app.util.ToastUtils
@@ -249,6 +251,19 @@ fun SjRuleListPage() {
                             subtitle = "GKD 订阅 · 导入链接后自动更新",
                             subtitleAccent = "GKD 订阅",
                         ) { mainVm.navigator.navigate(SubsManageRoute) }
+                    }
+                }
+
+                // 规则编写助手：给自定义规则减负的四件工具，产物可粘到自定义规则里。
+                item("selector-toolbox") {
+                    SjGroup("写规则更省事") {
+                        SjRow(
+                            title = "规则编写助手",
+                            icon = GkIcons.Rule,
+                            chevron = true,
+                            subtitle = "节点树复制 · 拼装 · 试运行 · 模板",
+                            subtitleAccent = "节点树复制",
+                        ) { mainVm.navigator.navigate(SelectorToolboxRoute) }
                     }
                 }
 
@@ -501,10 +516,11 @@ fun SjRuleListPage() {
                     item("io") {
                         SjGroup("导入导出") {
                             SjRow(
-                                title = "导入一指规则",
-                                value = "粘贴 JSON",
+                                title = "导入规则",
+                                value = "粘贴 JSON 或订阅链接",
                                 icon = GkIcons.ContentCopy,
                                 chevron = true,
+                                subtitle = "规则 JSON 存到本地；http 链接按 GKD 订阅导入",
                             ) { showImport = true }
                             SjDivider(startIndent = 50)
                             SjRow(
@@ -595,7 +611,7 @@ fun SjRuleListPage() {
             text = {
                 Column {
                     Text(
-                        "粘贴规则 JSON（数组或单条都可以）",
+                        "粘贴规则 JSON（数组或单条），或 GKD 订阅链接（http/https）。链接会交给订阅页导入。",
                         fontSize = 12.sp,
                         color = SjColor.TextSub,
                     )
@@ -606,23 +622,35 @@ fun SjRuleListPage() {
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         textStyle =
                             androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 13.sp),
-                        placeholder = { Text("[{\"packageName\":\"...\"}]", fontSize = 12.sp) },
+                        placeholder = { Text("[{\"packageName\":\"...\"}] 或 https://...", fontSize = 12.sp) },
                     )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val parse = SjRuleStore.parseJson(importText)
-                        val specs = parse.getOrNull()
-                        if (specs == null) {
-                            message = "解析失败：${parse.exceptionOrNull()?.message ?: "格式不对"}"
-                        } else {
-                            showImport = false
-                            importText = ""
-                            scope.launch {
-                                val count = SjRuleStore.import(specs)
-                                message = if (count > 0) "已导入 $count 条" else "没有可导入的有效规则"
+                        val text = importText.trim()
+                        when {
+                            text.isEmpty() -> message = "内容是空的"
+                            // 一键导入分享链接：交给订阅页现成的导入流程（带预填链接）。
+                            LocalNetworkUrls.isNetworkUrl(text) -> {
+                                showImport = false
+                                importText = ""
+                                scope.launch { mainVm.subsLinkDialog.request(text) }
+                            }
+                            else -> {
+                                val parse = SjRuleStore.parseJson(text)
+                                val specs = parse.getOrNull()
+                                if (specs == null) {
+                                    message = "解析失败：${parse.exceptionOrNull()?.message ?: "格式不对"}"
+                                } else {
+                                    showImport = false
+                                    importText = ""
+                                    scope.launch {
+                                        val count = SjRuleStore.import(specs)
+                                        message = if (count > 0) "已导入 $count 条" else "没有可导入的有效规则"
+                                    }
+                                }
                             }
                         }
                     }

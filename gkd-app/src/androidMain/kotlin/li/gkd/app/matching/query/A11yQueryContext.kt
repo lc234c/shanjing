@@ -31,6 +31,7 @@ import li.gkd.selector.FastQuery
 import li.gkd.selector.MatchOptions
 import li.gkd.selector.NodeAdapter
 import li.gkd.selector.Selector
+import li.gkd.selector.SelectorObserver
 import li.gkd.selector.TraversalCandidate
 import li.gkd.selector.relation.RelationExpression
 
@@ -730,6 +731,27 @@ class A11yQueryContext(
             rootOnlySelectors = true,
         )
     }
+
+    /**
+     * 规则编写助手「试运行」专用：跑单条选择器并把每一步求值交给 [observer]。
+     * 与 [querySelfOrSelector] 走同一条 querySingleSelector 链路，只是额外接了 observer，
+     * 不写诊断会话、不影响规则引擎。
+     */
+    fun querySelfOrSelectorExplained(
+        node: AccessibilityNodeInfo,
+        selector: Selector,
+        options: MatchOptions,
+        observer: SelectorObserver<AccessibilityNodeInfo>,
+    ): AccessibilityNodeInfo? =
+        querySingleSelector(
+            node,
+            selector,
+            ::requireQueryRoot,
+            adapter,
+            options,
+            rootOnlySelectors = true,
+            observer,
+        )
 
     fun queryRule(
         rule: ResolvedRule,

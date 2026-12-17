@@ -12,3 +12,6 @@
 package li.gkd.app.sjrule
 
 expect fun startFingerRulePicker(): String?
+
+/** 失效规则重选修复：采到的新规则覆盖 [spec]，而不是新建一条。 */
+expect fun startFingerRuleReplace(spec: SjRuleSpec): String?
