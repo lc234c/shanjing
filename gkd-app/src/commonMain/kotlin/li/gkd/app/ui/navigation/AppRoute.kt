@@ -69,12 +69,32 @@ data object BlockA11ySetupRoute : AppRoute {
 /** 诊断日志：词捕最近做了什么决策 */
 @Serializable data object DiagRoute : AppRoute
 
+/** 规则编写助手：给手写规则减负的四件工具（节点树/拼装/试运行/模板） */
+@Serializable data object SelectorToolboxRoute : AppRoute
+
 /** 本地规则总表：一指采集 + 手写，按应用合并 */
 @Serializable data object SjRuleListRoute : AppRoute
 
-/** 单个应用的本地规则：上面一指规则，下面手写规则组 */
+/** 应用规则页聚焦哪一类规则：本地（一指+自定义）或订阅组 */
 @Serializable
-data class SjAppRulesRoute(val appId: String) : AppRoute {
+enum class SjRulesFocus {
+    LOCAL,
+    SUBS,
+}
+
+/**
+ * 单个应用的规则页。
+ *
+ * [focus] 决定进页只看哪一类：
+ *  - LOCAL（默认）：一指规则 + 自定义规则组，去掉订阅区；
+ *  - SUBS：订阅里这个应用的规则组，去掉本地编辑区。
+ * 默认值保证旧入口与导航序列化兼容。
+ */
+@Serializable
+data class SjAppRulesRoute(
+    val appId: String,
+    val focus: SjRulesFocus = SjRulesFocus.LOCAL,
+) : AppRoute {
     override val transition
         get() = RouteTransition.Editor
 }

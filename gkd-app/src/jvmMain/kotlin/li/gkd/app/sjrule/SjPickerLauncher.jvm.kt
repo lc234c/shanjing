@@ -6,3 +6,5 @@
 package li.gkd.app.sjrule
 
 actual fun startFingerRulePicker(): String? = "选控件只在手机端可用"
+
+actual fun startFingerRuleReplace(spec: SjRuleSpec): String? = "选控件只在手机端可用"

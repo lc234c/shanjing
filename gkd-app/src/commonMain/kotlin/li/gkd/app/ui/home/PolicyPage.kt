@@ -95,6 +95,7 @@ import li.gkd.app.ui.component.GkIcons
 import li.gkd.app.ui.component.GkSwitch
 import li.gkd.app.ui.image.GkAppIcon
 import li.gkd.app.ui.navigation.SjAppRulesRoute
+import li.gkd.app.ui.navigation.SjRulesFocus
 import li.gkd.app.ui.option.AppGroupOption
 import li.gkd.db.Db
 import li.gkd.db.SubscriptionConfigStore
@@ -204,12 +205,21 @@ fun PolicyPage() {
 
     var input by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
-    var sort by remember { mutableIntStateOf(AppSort.ByAppName.value) }
+    // 筛选状态持久化到设置：下次进入保留上次选择，而不是每次回到默认。
+    var sort by remember { mutableIntStateOf(store.policySort) }
     // 默认只看用户应用：系统应用数量大又几乎不设策略，默认勾上只是噪声。
     // 菜单里想看系统应用时再单独勾；filtered 基准在 PolicyFilterButton 里同步改为 User。
-    var groupType by remember { mutableIntStateOf(AppGroupFlags.User) }
-    var modeFilter by remember { mutableStateOf(PolicyModeFilter.ALL) }
-    var ruleFilter by remember { mutableStateOf(PolicyRuleFilter.ALL) }
+    var groupType by remember { mutableIntStateOf(store.policyGroupType) }
+    var modeFilter by remember {
+        mutableStateOf(
+            runCatching { PolicyModeFilter.valueOf(store.policyModeFilter) }.getOrDefault(PolicyModeFilter.ALL),
+        )
+    }
+    var ruleFilter by remember {
+        mutableStateOf(
+            runCatching { PolicyRuleFilter.valueOf(store.policyRuleFilter) }.getOrDefault(PolicyRuleFilter.ALL),
+        )
+    }
     var menuOpen by remember { mutableStateOf(false) }
     var editingDefault by remember { mutableStateOf(false) }
     var editingApp by remember { mutableStateOf<String?>(null) }
@@ -436,7 +446,7 @@ fun PolicyPage() {
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = input,
@@ -462,19 +472,31 @@ fun PolicyPage() {
                     expanded = menuOpen,
                     onExpand = { menuOpen = true },
                     onDismiss = { menuOpen = false },
-                    onSort = { sort = it.value },
-                    onGroupType = { groupType = it },
+                    onSort = {
+                        sort = it.value
+                        SettingsRepository.updateSettings { s -> s.copy(policySort = it.value) }
+                    },
+                    onGroupType = {
+                        groupType = it
+                        SettingsRepository.updateSettings { s -> s.copy(policyGroupType = it) }
+                    },
                     mode = modeFilter,
-                    onMode = { modeFilter = it },
+                    onMode = {
+                        modeFilter = it
+                        SettingsRepository.updateSettings { s -> s.copy(policyModeFilter = it.name) }
+                    },
                     rule = ruleFilter,
                     ruleCounts = ruleCounts,
-                    onRule = { ruleFilter = it },
+                    onRule = {
+                        ruleFilter = it
+                        SettingsRepository.updateSettings { s -> s.copy(policyRuleFilter = it.name) }
+                    },
                 )
             }
 
             Spacer(Modifier.height(2.dp))
             if (apps.isEmpty()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 SjGroup(null) { SjRow(title = "正在读取应用列表…") }
                 return@Column
             }
@@ -485,7 +507,7 @@ fun PolicyPage() {
             ) {
                 if (sections.isEmpty()) {
                     item(key = "empty") {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(6.dp))
                         SjGroup(null) {
                             SjRow(
                                 title = "没有匹配的应用",
@@ -582,15 +604,15 @@ fun PolicyPage() {
             onDismiss = { editingApp = null },
             onPick = { policy -> apply(editing, policy) },
             onReset = { reset(editing) },
-            // 三行账本都落到同一页「应用规则」：订阅组在那页最上面，不用再回订阅总表
-            // 按应用翻一遍。
+            // 两行账本拆成两个目标页：订阅规则只看订阅组，本地规则只看一指+自定义，
+            // 各看各的，不再在一页里把订阅和本地堆在一起。
             onOpenSubscription = {
                 editingApp = null
-                mainVm.navigator.navigate(SjAppRulesRoute(editing))
+                mainVm.navigator.navigate(SjAppRulesRoute(editing, SjRulesFocus.SUBS))
             },
             onOpenLocalRules = {
                 editingApp = null
-                mainVm.navigator.navigate(SjAppRulesRoute(editing))
+                mainVm.navigator.navigate(SjAppRulesRoute(editing, SjRulesFocus.LOCAL))
             },
         )
     }

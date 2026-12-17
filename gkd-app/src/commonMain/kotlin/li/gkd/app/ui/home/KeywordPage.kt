@@ -79,7 +79,7 @@ fun KeywordPage() {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjGroup("内置词") {
             SjRow(
                 title = "固定 ${BUILTIN_WORDS.size} 个",
@@ -93,7 +93,7 @@ fun KeywordPage() {
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjGroup("自定义词") {
             if (items.isEmpty()) {
                 SjRow("还没有自定义词", "点这里添加", icon = GkIcons.Add, chevron = true) {
@@ -129,7 +129,7 @@ fun KeywordPage() {
             SjNote("每个词 2~10 个字。越短越容易误点，「关闭」这种两个字的不要加。关掉的词不参与查找，也省一次索引调用。")
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjGroup("扫描调优") {
             val current = store.scanProfile
             ScanProfile.options.forEachIndexed { index, opt ->
@@ -145,14 +145,14 @@ fun KeywordPage() {
             SjNote("调的是「开屏后词捕还会看多久」。到了档位最长窗口就彻底停扫、不再记日志，下次打开重新计时。标准档按行业规律设（广告最晚约 6s 加载完、8s 结束）。")
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjGroup("排查") {
             SjRow("诊断日志", "看它最近为什么没点", icon = GkIcons.History, chevron = true) {
                 mainVm.navigator.navigate(DiagRoute)
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         SjNote(
             "词捕引擎：认字跳开屏，也认「跳过|5」里跳动的倒计时——数字在变，才是真广告，" +
                 "本地自学习越用越准：没广告的少扫，广告晚的多等。只在开屏窗口动作，其余一概不碰。"

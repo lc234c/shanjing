@@ -13,11 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,10 +28,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +112,7 @@ private data class GlobalGroupRow(
 fun SjAppRulesPage(route: SjAppRulesRoute) {
     val mainVm = MainViewModel.requireCurrent()
     val appId = route.appId
+    val isSubs = route.focus == li.gkd.app.ui.navigation.SjRulesFocus.SUBS
     val scope = rememberCoroutineScope()
 
     val snapshot by SubscriptionRepository.snapshotFlow.collectAsStateWithLifecycle()
@@ -153,7 +149,6 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     val hitsCount = hits[appId] ?: 0
 
     val policy = AppPolicies.of(store, blockedApps, appId)
-    val explicitPolicy = AppPolicies.isExplicit(store, blockedApps, appId)
 
     val subRows =
         remember(snap, summary, configIndex, appId) {
@@ -176,36 +171,10 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     val handRuleCount = groups.sumOf { it.ruleCount }
     val ruleTotal = subRuleCount + entries.size + handRuleCount
 
-    var modeSheet by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<SjRuleEntry?>(null) }
     var pendingDeleteAll by remember { mutableStateOf(false) }
     var pendingDeleteGroup by remember { mutableStateOf<LocalRuleGroup?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-
-    fun applyPolicy(next: AppPolicy) {
-        val (settings, nextBlocked) =
-            AppPolicies.withPolicy(
-                SettingsRepository.settings.value,
-                SettingsRepository.blockMatchAppList.value,
-                appId,
-                next,
-            )
-        SettingsRepository.updateSettings { settings }
-        scope.launch { SettingsRepository.saveBlockMatchAppList(nextBlocked) }
-        modeSheet = false
-    }
-
-    fun resetPolicy() {
-        val (settings, nextBlocked) =
-            AppPolicies.withDefault(
-                SettingsRepository.settings.value,
-                SettingsRepository.blockMatchAppList.value,
-                appId,
-            )
-        SettingsRepository.updateSettings { settings }
-        scope.launch { SettingsRepository.saveBlockMatchAppList(nextBlocked) }
-        modeSheet = false
-    }
 
     fun toggleSub(row: SubGroupRow, on: Boolean) {
         scope.launch {
@@ -234,14 +203,17 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     }
 
     SjPage(
-        title = "应用规则",
+        title = if (isSubs) "订阅规则" else "本地规则",
         onBack = mainVm.navigator::pop,
         subtitle =
             buildString {
                 append(name)
-                if (subRows.isNotEmpty()) append(" · 订阅 ${subRows.size} 组")
-                if (entries.isNotEmpty()) append(" · 一指 ${entries.size} 条")
-                if (groups.isNotEmpty()) append(" · 手写 ${groups.size} 组")
+                if (isSubs) {
+                    if (subRows.isNotEmpty()) append(" · 订阅 ${subRows.size} 组")
+                } else {
+                    if (entries.isNotEmpty()) append(" · 一指 ${entries.size} 条")
+                    if (groups.isNotEmpty()) append(" · 自定义 ${groups.size} 组")
+                }
                 if (hitsCount > 0) append(" · 已跳过 $hitsCount 次")
             },
         scrollable = false,
@@ -251,35 +223,42 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
             contentPadding = PaddingValues(bottom = 40.dp),
         ) {
             item("mode") {
-                ModeStrip(policy = policy, ruleTotal = ruleTotal) { modeSheet = true }
+                // 只读状态 + 跳转：模式只在应用策略页编辑，这里不再弹第二套四选。
+                // 订阅页只显示订阅组，规则数也只算订阅的，不把本地的一指/自定义混进来。
+                ModeStrip(policy = policy, ruleTotal = if (isSubs) subRuleCount else ruleTotal) {
+                    mainVm.navigator.navigate(li.gkd.app.ui.navigation.PolicyRoute)
+                }
             }
 
-            item("subs-title") { SjSectionTitle("订阅规则 · ${subRows.size}", top = 16) }
-            item("subs") {
-                SjGroup(null) {
-                    if (subRows.isEmpty()) {
-                        SjNote("这个应用的订阅规则是空的。订阅里新增的组会自动出现在这里。")
-                    } else {
-                        subRows.forEachIndexed { index, row ->
-                            if (index > 0) SjDivider()
-                            SubGroupRowItem(
-                                row = row,
-                                onToggle = { toggleSub(row, it) },
-                                onClick = {
-                                    mainVm.navigator.navigate(
-                                        SubsAppGroupListRoute(
-                                            subsItemId = row.subsId,
-                                            appId = appId,
-                                            focusGroupKey = row.groupKey,
+            if (isSubs) {
+                item("subs-title") { SjSectionTitle("订阅规则 · ${subRows.size}", top = 16) }
+                item("subs") {
+                    SjGroup(null) {
+                        if (subRows.isEmpty()) {
+                            SjNote("这个应用的订阅规则是空的。订阅里新增的组会自动出现在这里。")
+                        } else {
+                            subRows.forEachIndexed { index, row ->
+                                if (index > 0) SjDivider()
+                                SubGroupRowItem(
+                                    row = row,
+                                    onToggle = { toggleSub(row, it) },
+                                    onClick = {
+                                        mainVm.navigator.navigate(
+                                            SubsAppGroupListRoute(
+                                                subsItemId = row.subsId,
+                                                appId = appId,
+                                                focusGroupKey = row.groupKey,
+                                            )
                                         )
-                                    )
-                                },
-                            )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
 
+            if (!isSubs) {
             item("lx-title") { SjSectionTitle("一指规则 · ${entries.size}", top = 16) }
             item("lx-list") {
                 SjGroup(null) {
@@ -301,7 +280,7 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
                 }
             }
 
-            item("hand-title") { SjSectionTitle("手写规则组 · ${groups.size}", top = 16) }
+            item("hand-title") { SjSectionTitle("自定义规则 · ${groups.size}", top = 16) }
             item("hand-list") {
                 SjGroup(null) {
                     groups.forEachIndexed { index, group ->
@@ -403,29 +382,22 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
                     }
                 }
             }
+            } // end if (!isSubs) 本地规则区
 
             item("note") {
                 SjNote(
                     message
-                        ?: if (snapshot is Loadable.Loading && ruleTotal == 0) {
+                        ?: if (snapshot is Loadable.Loading && (if (isSubs) subRuleCount else ruleTotal) == 0) {
                             "正在读取…"
+                        } else if (isSubs) {
+                            "这里只列订阅里这个应用的规则组，改内容请回订阅页；" +
+                                "要改一指 / 自定义规则，请到本地规则。"
                         } else {
-                            "订阅组只在这里做开关，规则内容回订阅里改；一指和手写点行就是编辑器。"
+                            "一指和自定义规则点行就是编辑器；订阅规则请到「订阅规则」查看。"
                         }
                 )
             }
         }
-    }
-
-    if (modeSheet) {
-        ModeSheet(
-            appName = name,
-            current = policy,
-            allowReset = explicitPolicy,
-            onDismiss = { modeSheet = false },
-            onPick = ::applyPolicy,
-            onReset = ::resetPolicy,
-        )
     }
 
     val deleteTarget = pendingDelete
@@ -564,92 +536,6 @@ private fun ModeStrip(policy: AppPolicy, ruleTotal: Int, onEdit: () -> Unit) {
             maxLines = 1,
             modifier = Modifier.padding(start = 8.dp),
         )
-    }
-}
-
-/** 模式选择：和应用策略页的弹层同一套四选，选完就关，让顶部那条带立刻变色 */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModeSheet(
-    appName: String,
-    current: AppPolicy,
-    allowReset: Boolean,
-    onDismiss: () -> Unit,
-    onPick: (AppPolicy) -> Unit,
-    onReset: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFFFBFDFA),
-        scrimColor = Color(0x570A1A12),
-        dragHandle = {
-            Box(
-                Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0xFFD6E2D4)),
-                )
-            }
-        },
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        appName,
-                        fontSize = 17.sp,
-                        color = SjColor.TextMain,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "这个应用走哪个引擎",
-                        fontSize = 11.sp,
-                        color = SjColor.Foot,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (allowReset) {
-                    Text(
-                        "恢复默认",
-                        fontSize = 11.5.sp,
-                        color = SjColor.Green,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clickable(onClick = onReset),
-                    )
-                }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AppPolicy.entries.forEach { option ->
-                    SjModeChip(option.label, option == current) { onPick(option) }
-                }
-            }
-            Text(
-                "点一下立刻生效，规则本身的开关不受影响。",
-                fontSize = 10.5.sp,
-                color = Color(0xFFA3B2A7),
-                modifier = Modifier.padding(start = 2.dp, top = 8.dp),
-            )
-        }
     }
 }
 
