@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,7 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import li.gkd.app.ui.component.GkSwitch
+import app.shanjing.ui.SjCheckbox
+import app.shanjing.ui.SjSwitch
 
 object SjColor {
     /** 页面底色：中性雾绿，比旧版更冷、更干净 */
@@ -339,7 +342,7 @@ fun SjSwitchRow(
                 )
             }
         }
-        GkSwitch(
+        SjSwitch(
             checked = checked,
             onCheckedChange = onChange,
             modifier = Modifier.padding(start = 10.dp),
@@ -421,4 +424,90 @@ fun SjNote(text: String, warn: Boolean = false) {
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
+}
+
+// ---------------------------------------------------------------- 表单组件（1.8.0d 统一）
+// 任务组编辑器原用一套 G 系列自绘组件，这里给出 Sj 系列等价实现，
+// 与一词/一指页共用同一套视觉（标签 11sp 次要灰、输入 14sp、行内边距 12/5）。
+
+/** 单行文本输入：小标签 + 输入框 */
+@Composable
+fun SjFormTextField(
+    label: String,
+    value: String,
+    placeholder: String = "",
+    onChange: (String) -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 5.dp)) {
+        Text(label, fontSize = 11.sp, color = SjColor.TextSub)
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+            placeholder = { Text(placeholder, fontSize = 12.sp, color = SjColor.Foot) },
+        )
+    }
+}
+
+/** 纯数字输入：只保留数字字符 */
+@Composable
+fun SjFormNumberField(
+    label: String,
+    value: Int?,
+    placeholder: String,
+    onChange: (Int?) -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Text(label, fontSize = 11.sp, color = SjColor.TextSub)
+        OutlinedTextField(
+            value = value?.toString().orEmpty(),
+            onValueChange = { onChange(it.filter { c -> c.isDigit() }.toIntOrNull()) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+            placeholder = { Text(placeholder, fontSize = 12.sp, color = SjColor.Foot) },
+        )
+    }
+}
+
+/** 多选勾选行：位掩码，整行可点，左侧 SjCheckbox */
+@Composable
+fun SjFormCheckRow(
+    options: List<Pair<Int, String>>,
+    mask: Int,
+    onToggle: (Int, Boolean) -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        options.forEach { (flag, text) ->
+            val on = mask and flag != 0
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle(flag, !on) }
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SjCheckbox(checked = on, onCheckedChange = { onToggle(flag, it) })
+                Spacer(Modifier.width(8.dp))
+                Text(text, fontSize = 13.sp, color = SjColor.TextMain)
+            }
+        }
+    }
+}
+
+/** 单选药丸行：多个 SjModeChip 横排 */
+@Composable
+fun SjFormChoiceRow(
+    options: List<Pair<Int, String>>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        options.forEachIndexed { index, (value, text) ->
+            if (index > 0) Spacer(Modifier.width(6.dp))
+            SjModeChip(text = text, selected = value == selected) { onSelect(value) }
+        }
+    }
 }

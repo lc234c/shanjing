@@ -46,7 +46,7 @@ import li.gkd.app.util.mapState
 import li.gkd.app.util.tryStartActivity
 import org.jetbrains.compose.resources.getString
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     val mainVm by
         viewModels<MainViewModel> {
             androidx.lifecycle.viewmodel.viewModelFactory {

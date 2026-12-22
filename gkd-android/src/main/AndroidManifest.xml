@@ -23,7 +23,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
-        android:name="li.gkd.app.App"
+        android:name="app.shanjing.ShanjingApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -60,8 +60,9 @@
             android:name="tagName"
             android:value="${tagName}" />
 
+        <!-- 自有启动入口（独立化第一步）：LAUNCHER 指向闪净自有类 -->
         <activity
-            android:name="li.gkd.app.MainActivity"
+            android:name="app.shanjing.ShanjingMainActivity"
             android:configChanges="locale|layoutDirection|screenLayout|orientation|screenSize|smallestScreenSize"
             android:enableOnBackInvokedCallback="false"
             android:exported="true"
@@ -73,6 +74,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 保留上游 MainActivity 声明：EntryActivity/NotificationDispatcher/PrivilegeContext
+             里有写死的 MainActivity::class.componentName 显式启动，不能移除 -->
+        <activity
+            android:name="li.gkd.app.MainActivity"
+            android:configChanges="locale|layoutDirection|screenLayout|orientation|screenSize|smallestScreenSize"
+            android:enableOnBackInvokedCallback="false"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/SplashScreenTheme"
+            tools:ignore="UnusedAttribute" />
         <activity
             android:name="li.gkd.app.entry.OpenSchemeActivity"
             android:exported="true"

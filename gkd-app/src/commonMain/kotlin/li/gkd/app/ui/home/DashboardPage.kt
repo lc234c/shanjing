@@ -52,9 +52,10 @@ import li.gkd.app.resources.*
 import li.gkd.app.settings.AppPolicies
 import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.ui.MainViewModel
-import li.gkd.app.ui.component.GkIcons
-import li.gkd.app.ui.component.GkSwitch
+import app.shanjing.ui.SjIcons
+import app.shanjing.ui.SjSwitch
 import li.gkd.app.ui.navigation.ActionLogRoute
+import li.gkd.app.ui.navigation.GkdRoute
 import li.gkd.app.ui.navigation.KeywordRoute
 import li.gkd.app.ui.navigation.PolicyRoute
 import li.gkd.app.ui.navigation.WorkModeRoute
@@ -119,7 +120,7 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                 ) {
                     // 右侧淡水印：品牌闪电，压在统计行后面当纹理
                     Icon(
-                        imageVector = GkIcons.Bolt,
+                        imageVector = SjIcons.Bolt,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier
@@ -149,7 +150,7 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                                 color = if (bound) SjColor.Lime else Color(0xFFB9C9BE),
                             )
                             Spacer(Modifier.width(6.dp))
-                            GkSwitch(
+                            SjSwitch(
                                 checked = bound,
                                 onCheckedChange = { openA11y() },
                                 colors =
@@ -222,7 +223,7 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                     SjRow(
                         "工作模式",
                         if (store.useA11y) "无障碍" else "Shizuku / ADB",
-                        icon = GkIcons.Flowchart,
+                        icon = SjIcons.Flowchart,
                         accent = !store.useA11y,
                         chevron = true,
                     ) { mainVm.navigator.navigate(WorkModeRoute) }
@@ -234,7 +235,7 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                 SjGroup("识别方式") {
                     SjRow(
                         "闪净一词",
-                        icon = GkIcons.ChannelSearch,
+                        icon = SjIcons.ChannelSearch,
                         chevron = true,
                         subtitle = "认字 · 倒计时确认",
                     ) {
@@ -243,9 +244,9 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                     SjDivider(startIndent = 50)
                     SjRow(
                         "闪净一指",
-                        icon = GkIcons.ChannelMoveAxis,
+                        icon = SjIcons.ChannelMoveAxis,
                         chevron = true,
-                        subtitle = "订阅 + 本地规则",
+                        subtitle = "指法 · 框选教学",
                     ) {
                         mainVm.navigator.navigate(li.gkd.app.ui.navigation.SjRuleListRoute)
                     }
@@ -253,7 +254,7 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                     SjRow(
                         "应用策略",
                         AppPolicies.defaultOf(store).label,
-                        icon = GkIcons.Category,
+                        icon = SjIcons.Category,
                         chevron = true,
                     ) {
                         mainVm.navigator.navigate(PolicyRoute)
@@ -262,8 +263,15 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
 
                 // ---------------- 其他 ----------------
                 SjGroup("其他") {
+                    SjRow(
+                        "GKD",
+                        "订阅 · 手写规则 · 规则助手",
+                        icon = SjIcons.StackedDocuments,
+                        chevron = true,
+                    ) { mainVm.navigator.navigate(GkdRoute) }
+                    SjDivider(startIndent = 50)
                     // 「自启与省电」1.3.8 起整组并进设置页，首页不再单开入口
-                    SjRow("设置", "提示 · 自启 · 关于", icon = GkIcons.Settings, chevron = true) {
+                    SjRow("设置", "提示 · 自启 · 关于", icon = SjIcons.Settings, chevron = true) {
                         vm.homeState.selectTab(BottomNavItem.Settings)
                     }
                 }

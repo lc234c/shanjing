@@ -27,6 +27,7 @@ import li.gkd.app.matching.input.appChangeTime
 import li.gkd.app.matching.input.currentTopActivity
 import li.gkd.app.matching.input.foregroundRulesFlow
 import li.gkd.app.rule.ResolvedRule
+import li.gkd.app.sjrule.SjNodeAdapter
 import li.gkd.selector.FastQuery
 import li.gkd.selector.MatchOptions
 import li.gkd.selector.NodeAdapter
@@ -514,7 +515,7 @@ class A11yQueryContext(
         }
     }
 
-    private inner class A11yNodeAdapter : NodeAdapter<AccessibilityNodeInfo>() {
+    private inner class A11yNodeAdapter : NodeAdapter<AccessibilityNodeInfo>(), SjNodeAdapter<AccessibilityNodeInfo> {
         override fun getAttr(target: Any, name: String): Any? =
             when (target) {
                 is AccessibilityNodeInfo -> getCacheAttr(target, name)
@@ -769,13 +770,8 @@ class A11yQueryContext(
     ): AccessibilityNodeInfo? {
         currentRule = rule
         try {
-            // 叮小跳式自定义规则：不走 selector，直接按「指纹 + 几何」找节点。
-            // 放在最前面，连诊断分支一起绕开 —— 这类规则的匹配过程不产生
-            // selector 求值记录，硬塞进 selector 诊断只会得到一堆空结果。
-            val fingerSpec = rule.lx
-            if (fingerSpec != null) {
-                return queryFingerRule(fingerSpec, node)
-            }
+            // 1.7.6 起一指规则已完全脱离本匹配循环，走自有 SjFingerRuntime。
+            // 这里不再有 rule.lx 分支；订阅里即使残留历史 lx 规则也不再触发。
             if (diagnostics.enabled) onNodeUsed?.invoke(node, MatchNodeRole.Source)
             val session = if (diagnostics.enabled) diagnostics.state.value else null
             if (
@@ -834,45 +830,4 @@ class A11yQueryContext(
             currentRule = null
         }
     }
-
-    /**
-     * 自定义规则的匹配入口。
-     *
-     * 屏幕尺寸取系统 DisplayMetrics 而不是窗口边界：几何字段是用户按"整屏百分比"
-     * 抓的，分屏/小窗下窗口比屏幕小，用窗口会整体偏掉。
-     *
-     * 匹配不到时把原因留在 [lastFingerMissReason]，供「触发记录」页的诊断展示；
-     * 这里不做日志落盘，避免每帧都写一次。
-     */
-    private fun queryFingerRule(
-        spec: li.gkd.app.sjrule.SjRuleSpec,
-        node: AccessibilityNodeInfo,
-    ): AccessibilityNodeInfo? {
-        // 单条规则的开关。GKD 的规则开关是分组级的，做不到"停用其中一条"，
-        // 所以这一档由匹配层自己挡：停用的规则留在列表里可以随时打开，但不参与匹配。
-        //
-        // 注意：停用是静默的。[lastFingerMissReason] 目前没有任何读取者，R8 会把对它的
-        // 写入整个删掉，所以往里写"规则已停用"只会得到一行看起来有用、实际不生效的代码。
-        // 想让诊断页看到原因，得先把触发记录页接上。
-        if (!spec.status) return null
-        val metrics = android.content.res.Resources.getSystem().displayMetrics
-        val screen =
-            li.gkd.app.sjrule.SjScreen(
-                metrics.widthPixels.coerceAtLeast(1),
-                metrics.heightPixels.coerceAtLeast(1),
-            )
-        val match =
-            li.gkd.app.sjrule.SjMatcher.find(spec, node, adapter, screen) { reason ->
-                lastFingerMissReason = reason
-            }
-        if (match != null) {
-            lastFingerMissReason = null
-        }
-        return match?.node
-    }
-
-    /** 最近一次自定义规则没匹配上的原因（只保留一条，页面按需读取） */
-    @Volatile
-    var lastFingerMissReason: String? = null
-        private set
 }

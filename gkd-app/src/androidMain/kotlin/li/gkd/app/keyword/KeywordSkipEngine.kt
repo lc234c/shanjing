@@ -37,7 +37,8 @@ import li.gkd.app.settings.ScanProfile
 import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.settings.SettingsStore
 import li.gkd.app.settings.SplashHabit
-import li.gkd.app.ui.util.ActionToastTemplate
+import app.shanjing.runtime.SjActionToastTemplate
+import app.shanjing.keyword.SjKeywordStore
 import li.gkd.app.util.AndroidToastUtils
 
 object KeywordSkipEngine {
@@ -238,7 +239,7 @@ object KeywordSkipEngine {
      * 集中定义在 [ScanProfile]，引擎与设置页共用；标准档数值等于引入档位前的写死常量。
      * 每次事件都读一次，档位切换即时生效。
      */
-    private fun timing(): ScanProfile.Timing = ScanProfile.of(settings().scanProfile)
+    private fun timing(): ScanProfile.Timing = ScanProfile.of(kw().scanProfile)
 
     /** 窗口根节点缓存的有效期 */
     private const val ROOTS_CACHE_MS = 250L
@@ -394,11 +395,14 @@ object KeywordSkipEngine {
 
     private fun settings() = SettingsRepository.settings.value
 
-    /** 是否已激活。校验只有一处：KeywordActivation.activated() */
-    private fun isActivated(): Boolean = activated(settings())
+    /** 词捕自有数据快照（1.7.5 起独立于 GKD SettingsStore） */
+    private fun kw() = SjKeywordStore.snapshot()
 
-    private fun activated(store: SettingsStore): Boolean =
-        store.keywordEnabled && KeywordActivation.activated(store.keywordText)
+    /** 是否已激活。校验只有一处：KeywordActivation.activated() */
+    private fun isActivated(): Boolean = activated()
+
+    private fun activated(): Boolean =
+        kw().keywordEnabled && KeywordActivation.activated(kw().keywordText)
 
     fun onA11yEvent(service: Any?, event: AccessibilityEvent) {
         // 无障碍事件在系统线程回调，任何未捕获异常都会让服务停止工作。
@@ -413,7 +417,7 @@ object KeywordSkipEngine {
 
         // 一次事件只读一次设置快照
         val store = settings()
-        if (!activated(store)) return
+        if (!activated()) return
         if (fingerHeld()) return
 
         val top = currentTopActivity
@@ -548,7 +552,7 @@ object KeywordSkipEngine {
                 }
                 .getOrNull()
 
-        val mode = settings().keywordClickMode[appId]
+        val mode = kw().keywordClickMode[appId]
         var usedMode: String? = null
         // 唯一执行点击的入口。它只做跨通道去重：闪净自己的节流
         // （同目标 2.5s、同界面 1.2s）已经够了，别在门里再叠一层。
@@ -572,11 +576,7 @@ object KeywordSkipEngine {
         }
         val appliedMode = usedMode
         if (appliedMode != null && appliedMode != mode) {
-            runCatching {
-                SettingsRepository.updateSettings {
-                    it.copy(keywordClickMode = it.keywordClickMode + (appId to appliedMode))
-                }
-            }
+            SjKeywordStore.setClickMode(appId, appliedMode)
         }
 
         lastActionAt = SystemClock.elapsedRealtime()
@@ -639,7 +639,7 @@ object KeywordSkipEngine {
                     // 期间又发生了新的点击，状态已经往前走，不要重复动作
                     if (lastActionAt > clickedAt) return@postDelayed
 
-                    val words = wordsOf(settings())
+                    val words = wordsOf()
                     var still: AccessibilityNodeInfo? = null
                     for (root in applicationRoots(svc)) {
                         still = findTarget(root, appId, false, words)
@@ -695,7 +695,7 @@ object KeywordSkipEngine {
         lastToastAt = now
         skipCount++
         val text =
-            ActionToastTemplate.render(
+            SjActionToastTemplate.render(
                 store.actionToast,
                 label ?: "跳过",
                 KeywordSubscription.NAME,
@@ -760,7 +760,7 @@ object KeywordSkipEngine {
         lastScanReal = true
 
         // 词表每次定位时算一遍：用户可能刚在设置里改过自定义词
-        val base = wordsOf(settings())
+        val base = wordsOf()
         // 上次命中的词提到最前，通常第一层索引就能结束
         val memo = hitMemo[appId]
         val words = if (memo != null && memo !in base) listOf(memo) + base else base
@@ -891,24 +891,22 @@ object KeywordSkipEngine {
     }
 
     /** 读这个应用当前养成出的开屏习惯；没有记录就是全默认（等同 1.4.7 行为） */
-    private fun habitOf(appId: String): SplashHabit =
-        settings().splashHabits[appId] ?: SplashHabit()
+    private fun habitOf(appId: String): SplashHabit = SjKeywordStore.habitOf(appId)
 
     /**
      * 结算上一个前台会话的开屏习惯。
      *
      * 只在"这次真的扫过"时记账，避免把"刚切进来就被判内容页、连索引都没查"的空会话
      * 算成一次漏跳。命中过（[sessionHit]）就把连续漏跳清零并记录延迟，否则累加漏跳。
-     * 写回走 [SettingsRepository.updateSettings]，节流点在切应用 —— 频率天然很低。
+     * 写回走 [SjKeywordStore.updateHabit]，节流点在切应用 —— 频率天然很低。
      */
     private fun settleHabit() {
         val appId = observedApp ?: return
         if (!sessionScanned) return
-        val store = settings()
-        val old = store.splashHabits[appId] ?: SplashHabit()
-        val updated =
-            if (sessionHit) {
-                val delay = sessionHitDelayMs.coerceAtLeast(0L)
+        val hit = sessionHit
+        val delay = sessionHitDelayMs.coerceAtLeast(0L)
+        SjKeywordStore.updateHabit(appId) { old ->
+            if (hit) {
                 val becameLate = delay >= SplashHabit.LATE_HIT_MS
                 old.copy(
                     scans = old.scans + 1,
@@ -921,9 +919,6 @@ object KeywordSkipEngine {
             } else {
                 old.copy(scans = old.scans + 1, misses = old.misses + 1)
             }
-        if (updated == old) return
-        SettingsRepository.updateSettings {
-            it.copy(splashHabits = it.splashHabits + (appId to updated))
         }
     }
 
@@ -1051,12 +1046,13 @@ object KeywordSkipEngine {
      * 关掉的词直接不参与查找：少一个词就少一次跨进程索引调用，这本身就是收益。
      * item 列表为空时才回退到旧版字符串，保证升级后第一次打开词还在。
      */
-    private fun wordsOf(store: SettingsStore): List<String> {
+    private fun wordsOf(): List<String> {
+        val data = kw()
         val raw: List<String> =
-            if (store.keywordItems.isNotEmpty()) {
-                store.keywordItems.filter { it.enabled }.map { it.text }
+            if (data.keywordItems.isNotEmpty()) {
+                data.keywordItems.filter { it.enabled }.map { it.text }
             } else {
-                store.keywordText.split('\n', ',', '，', '、', ';', '；')
+                data.keywordText.split('\n', ',', '，', '、', ';', '；')
             }
         val custom =
             raw.map { it.trim() }

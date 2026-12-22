@@ -1,5 +1,7 @@
 package li.gkd.app
 
+import app.shanjing.finger.SjFingerRuntime
+import app.shanjing.keyword.SjKeywordStore
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.Application
@@ -77,7 +79,7 @@ val app: App
 // https://github.com/android-cs/16/blob/main/packages/SettingsLib/src/com/android/settingslib/accessibility/AccessibilityUtils.java#L41
 private const val ENABLED_ACCESSIBILITY_SERVICES_SEPARATOR = ':'
 
-class App : Application() {
+open class App : Application() {
     companion object {
         const val START_WAIT_TIME = 3000L
     }
@@ -306,6 +308,8 @@ class App : Application() {
     }
 
     private fun initializeRuntimeComponents() {
+        // 闪净自有词捕数据：首次启动从旧 SettingsStore 迁移到独立文件（幂等）
+        SjKeywordStore.load()
         KeepAliveOverlayCoordinator.initialize()
         NotificationChannels.initialize()
         PackageAppCatalog.initialize()
@@ -318,6 +322,9 @@ class App : Application() {
         requestPrivilegeRecovery()
         appScope.launchLogged(Dispatchers.IO) {
             SubscriptionRepository.initialize(SubscriptionDefaults.fromResources())
+            // 闪净一指：订阅就绪后加载自有 Store，首次会把历史 lx 规则迁到独立文件。
+            // 必须在订阅初始化之后 —— 迁移源是 GKD 本地订阅。
+            SjFingerRuntime.ensureLoaded()
         }
         RuntimeStateSynchronizer.requestSync()
     }

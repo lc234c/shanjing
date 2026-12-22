@@ -9,11 +9,11 @@ package li.gkd.app.sjrule
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.launch
+import app.shanjing.runtime.appScope
 import li.gkd.app.META
-import li.gkd.app.appScope
 import li.gkd.app.matching.query.A11yQueryContext
 import li.gkd.app.service.A11yService
-import li.gkd.app.util.ToastUtils
+import app.shanjing.runtime.ShanjingToast
 import li.gkd.selector.MatchOptions
 import li.gkd.selector.Selector
 import li.gkd.selector.SelectorCompileResult
@@ -193,7 +193,7 @@ actual fun startSelectorToolBubble(readyHint: String, action: ToolBubbleAction):
                     val tree = captureNodeTree()
                     SelectorToolBridge.publish(action, tree = tree)
                     val count = tree.sumOf { countNodes(it) }
-                    ToastUtils.show(
+                    ShanjingToast.show(
                         if (count > 0) "已抓取 $count 个控件，返回闪净查看节点树"
                         else "没读到控件，请确认无障碍已开、点球时停在目标应用界面",
                     )
@@ -208,7 +208,7 @@ actual fun startSelectorToolBubble(readyHint: String, action: ToolBubbleAction):
                             is SelectorTestResult.Error -> "试运行出错：${result.message}"
                             SelectorTestResult.NoService -> "无障碍服务不可用"
                         }
-                    ToastUtils.show(summary)
+                    ShanjingToast.show(summary)
                 }
             }
         }

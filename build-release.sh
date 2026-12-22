@@ -16,7 +16,7 @@ set -a; . ./keystore.properties; set +a
 
 export JAVA_HOME=/root/.sdkman/candidates/java/20.fx-zulu
 
-/opt/gradle-9.8.2/bin/gradle :gkd-android:assembleGkdRelease \
+/root/.sdkman/candidates/gradle/9.8.2/bin/gradle :gkd-android:assembleGkdRelease \
   --no-configuration-cache --offline \
   -Dkotlin.daemon.jvm.options=-Xmx1500m "$@"
 

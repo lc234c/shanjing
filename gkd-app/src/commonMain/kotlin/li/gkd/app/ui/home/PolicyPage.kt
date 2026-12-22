@@ -46,8 +46,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,9 +60,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,16 +83,18 @@ import li.gkd.app.rule.ruleGroupState
 import li.gkd.app.settings.AppPolicies
 import li.gkd.app.settings.AppPolicy
 import li.gkd.app.settings.SettingsRepository
+import app.shanjing.keyword.SjKeywordStore
+import app.shanjing.finger.SjFingerStore
 import li.gkd.app.sjrule.SjRuleStore
 import li.gkd.app.state.Loadable
 import li.gkd.app.subscription.SubscriptionRepository
 import li.gkd.app.subscription.SubscriptionSnapshot
 import li.gkd.app.ui.MainViewModel
-import li.gkd.app.ui.component.GkFilterIconButton
-import li.gkd.app.ui.component.GkIconButton
-import li.gkd.app.ui.component.GkIcons
-import li.gkd.app.ui.component.GkSwitch
-import li.gkd.app.ui.image.GkAppIcon
+import app.shanjing.ui.SjAppIcon
+import app.shanjing.ui.SjFilterIconButton
+import app.shanjing.ui.SjIcons
+import app.shanjing.ui.SjIconButton
+import app.shanjing.ui.SjSwitch
 import li.gkd.app.ui.navigation.SjAppRulesRoute
 import li.gkd.app.ui.navigation.SjRulesFocus
 import li.gkd.app.ui.option.AppGroupOption
@@ -106,18 +107,36 @@ import org.jetbrains.compose.resources.stringResource
 private val POLICY_SORTS = AppSort.options
 
 /**
- * 筛选菜单里的「模式」一档。
+ * 筛选菜单里的「引擎」一档（1.8.0b）。
  *
- * FOLLOW 单独列，因为它不对应某一个 AppPolicy 值 —— 它指的是「这个应用没有单独
- * 设置过」，引擎实际跑的是全局模式。
+ * 多选：词捕 / 明鉴 / GKD 可任意组合，禁用与其它互斥。勾选语义是「取交集」——
+ * 勾了几路就要求这几路都生效；「禁用」表示三路全关，且与其它互斥。
+ *
+ * 三路生效口径与设置页、列表副标题一致：
+ * 词捕看 keywordChannelOn，明鉴看 fingerOn，GKD 看 rulesOn。
  */
-private enum class PolicyModeFilter(val label: String, val policy: AppPolicy?) {
-    ALL("全部", null),
-    BOTH(AppPolicy.BOTH.label, AppPolicy.BOTH),
-    KEYWORD(AppPolicy.KEYWORD.label, AppPolicy.KEYWORD),
-    RULE(AppPolicy.RULE.label, AppPolicy.RULE),
-    OFF(AppPolicy.OFF.label, AppPolicy.OFF),
-    FOLLOW("跟随默认", null),
+private enum class PolicyEngineFilter(val label: String) {
+    KEYWORD("词捕"),
+    FINGER("明鉴"),
+    RULE("GKD"),
+    DISABLED("禁用");
+
+    companion object {
+        /** 从持久化字符串解析，非法值丢弃；禁用与其它互斥，出现禁用时只留禁用。 */
+        fun parse(raw: String): Set<PolicyEngineFilter> {
+            if (raw.isBlank()) return emptySet()
+            val picked =
+                raw
+                    .split(',')
+                    .mapNotNull { name -> entries.firstOrNull { it.name == name.trim() } }
+                    .toSet()
+            return if (DISABLED in picked) setOf(DISABLED) else picked
+        }
+
+        /** 按固定顺序序列化，保证存盘稳定。 */
+        fun serialize(set: Set<PolicyEngineFilter>): String =
+            entries.filter { it in set }.joinToString(",") { it.name }
+    }
 }
 
 /**
@@ -137,6 +156,10 @@ private enum class PolicyRuleFilter(val label: String) {
  *
  * 订阅按组存，组里才是规则，所以订阅同时记「组」和「条」；
  * 一指只有条，手写只有组（组内条数另记）。
+ * 任务组（明鉴的多步骤流程）单独记组和启用数，不计入 total/running —— 它是
+ * 一条流程而非一条规则，混进「共 N 条」会让条数语义失真；但空态判断要看它，
+ * 只有任务组的应用不能提示「还没有规则」。启停状态只看任务组自身 enabled，
+ * 不叠加明鉴引擎总开关，否则又会出现「组开着却显示没跑」的新黑箱。
  * [running] 不算模式闸门，页面渲染时再按 policy.rulesOn 归零 —— 这样切开
  * 之后，弹层既能显示「规则本身开了几条」，也能显示「现在实际跑几条」。
  */
@@ -147,6 +170,8 @@ private data class AppRuleStat(
     val subNames: String? = null,
     val fingerRules: Int = 0,
     val fingerRunning: Int = 0,
+    val fingerGroups: Int = 0,
+    val fingerGroupsOn: Int = 0,
     val handGroups: Int = 0,
     val handRules: Int = 0,
     val handRunning: Int = 0,
@@ -161,8 +186,10 @@ private data class PolicyRowUi(
     val policy: AppPolicy,
     val explicit: Boolean,
     val hits: Int,
-    /** 四态允许词捕、但被单应用开关关掉。列表副标题据此提示，和弹层开关保持一致 */
-    val keywordMuted: Boolean,
+    /** 三路开关的实际生效状态，列表副标题据此提示，和弹层开关保持一致 */
+    val keywordOn: Boolean,
+    val rulesOn: Boolean,
+    val fingerOn: Boolean,
 )
 
 private data class PolicySection(
@@ -210,10 +237,8 @@ fun PolicyPage() {
     // 默认只看用户应用：系统应用数量大又几乎不设策略，默认勾上只是噪声。
     // 菜单里想看系统应用时再单独勾；filtered 基准在 PolicyFilterButton 里同步改为 User。
     var groupType by remember { mutableIntStateOf(store.policyGroupType) }
-    var modeFilter by remember {
-        mutableStateOf(
-            runCatching { PolicyModeFilter.valueOf(store.policyModeFilter) }.getOrDefault(PolicyModeFilter.ALL),
-        )
+    var engineFilter by remember {
+        mutableStateOf(PolicyEngineFilter.parse(store.policyEngineFilter))
     }
     var ruleFilter by remember {
         mutableStateOf(
@@ -250,6 +275,8 @@ fun PolicyPage() {
     }
 
     val defaultPolicy = AppPolicies.defaultOf(store)
+    // 明鉴全局默认档（方向二第三路开关的初始值）
+    val defaultFingerOn = store.defaultFingerOn
     // 规则筛选只筛显示，不筛计数：菜单里的「有规则 12 / 未生效 2」是当前
     // 其它筛选下的全集，点进去之前就知道会剩几个。
     val rowsAndCounts =
@@ -260,7 +287,7 @@ fun PolicyPage() {
             hits,
             query,
             groupType,
-            modeFilter,
+            engineFilter,
             ruleFilter,
             ruleStats,
         ) {
@@ -280,31 +307,48 @@ fun PolicyPage() {
                     }
                     val explicit = AppPolicies.isExplicit(store, blocked, app.id)
                     val policy = AppPolicies.of(store, blocked, app.id)
-                    // 模式筛选：FOLLOW 看的是「有没有单独设置」，其余四种看显式策略值。
-                    // 跟随默认的应用即使策略值恰好等于 BOTH，也不该出现在「双引擎叠加」里。
-                    when (modeFilter) {
-                        PolicyModeFilter.ALL -> Unit
-                        PolicyModeFilter.FOLLOW -> if (explicit) return@mapNotNull null
-                        else -> if (!explicit || policy != modeFilter.policy) return@mapNotNull null
+                    // 三路生效口径与列表副标题、设置页一致，筛选也用同一份。
+                    val keywordOnNow = AppPolicies.keywordChannelOn(store, blocked, app.id)
+                    val rulesOnNow = policy.rulesOn
+                    val fingerOnNow = AppPolicies.fingerOn(store, app.id)
+                    // 引擎筛选：多选取交集。勾了几路就要求这几路都生效，没勾的不限制。
+                    // 禁用与其它互斥：选禁用表示三路全关（parse 已保证不会与其它并存）。
+                    if (engineFilter.isNotEmpty()) {
+                        if (PolicyEngineFilter.DISABLED in engineFilter) {
+                            if (keywordOnNow || rulesOnNow || fingerOnNow) {
+                                return@mapNotNull null
+                            }
+                        } else {
+                            if (PolicyEngineFilter.KEYWORD in engineFilter && !keywordOnNow) {
+                                return@mapNotNull null
+                            }
+                            if (PolicyEngineFilter.RULE in engineFilter && !rulesOnNow) {
+                                return@mapNotNull null
+                            }
+                            if (PolicyEngineFilter.FINGER in engineFilter && !fingerOnNow) {
+                                return@mapNotNull null
+                            }
+                        }
                     }
                     val hasRules = (ruleStats[app.id]?.total ?: 0) > 0
                     if (hasRules) {
                         withRules++
-                        if (!policy.rulesOn) ruleBlocked++
+                        if (!rulesOnNow) ruleBlocked++
                     }
                     when (ruleFilter) {
                         PolicyRuleFilter.ALL -> Unit
                         PolicyRuleFilter.HAS -> if (!hasRules) return@mapNotNull null
                         PolicyRuleFilter.BLOCKED ->
-                            if (!hasRules || policy.rulesOn) return@mapNotNull null
+                            if (!hasRules || rulesOnNow) return@mapNotNull null
                     }
                     PolicyRowUi(
                         app = app,
                         policy = policy,
                         explicit = explicit,
                         hits = hits[app.id] ?: 0,
-                        // 四态允许词捕，却被单应用开关关掉 —— 列表里也要能看出来
-                        keywordMuted = policy.keywordOn && app.id in store.keywordOffApps,
+                        keywordOn = keywordOnNow,
+                        rulesOn = rulesOnNow,
+                        fingerOn = fingerOnNow,
                     )
                 }
             list to (withRules to ruleBlocked)
@@ -325,29 +369,47 @@ fun PolicyPage() {
         }
 
     val sections =
-        remember(sortedRows, defaultPolicy) {
+        remember(sortedRows) {
+            // 1.8.0c 方案一：按应用「实际生效的三路组合」分组，跟筛选「引擎」多选、每行副标题
+            // 同一套三路语言，顺序统一为词捕 → 明鉴 → GKD。元组 (kw, fg, gd) 即该顺序。
+            // 只列实际有应用的组，组名带「含跟随默认 N」保留跟随默认视角。
+            val combos =
+                listOf(
+                    Triple(true, true, true), // 三路全开
+                    Triple(true, true, false), // 词捕+明鉴
+                    Triple(true, false, true), // 词捕+GKD
+                    Triple(true, false, false), // 仅词捕
+                    Triple(false, true, true), // 明鉴+GKD
+                    Triple(false, true, false), // 仅明鉴
+                    Triple(false, false, true), // 仅GKD
+                    Triple(false, false, false), // 全关
+                )
+            fun comboLabel(kw: Boolean, fg: Boolean, gd: Boolean): String =
+                when {
+                    kw && fg && gd -> "三路全开"
+                    kw && fg -> "词捕+明鉴"
+                    kw && gd -> "词捕+GKD"
+                    kw -> "仅词捕"
+                    fg && gd -> "明鉴+GKD"
+                    fg -> "仅明鉴"
+                    gd -> "仅GKD"
+                    else -> "全关（禁用）"
+                }
             buildList {
-                // 禁用单独抽出来垫底：它和「跟随默认」语义相反，混在模式序列里时，
-                // 只设过禁用的用户一进页面先看到一串「已关掉」的条目。
-                AppPolicy.entries.filterNot { it == AppPolicy.OFF }.forEach { policy ->
-                    val group = sortedRows.filter { it.explicit && it.policy == policy }
+                combos.forEach { (kw, fg, gd) ->
+                    val group =
+                        sortedRows.filter {
+                            it.keywordOn == kw && it.fingerOn == fg && it.rulesOn == gd
+                        }
                     if (group.isNotEmpty()) {
-                        add(PolicySection(policy.value, "${policy.label} · ${group.size}", group))
+                        val followCount = group.count { !it.explicit }
+                        val title =
+                            buildString {
+                                append("${comboLabel(kw, fg, gd)} · ${group.size}")
+                                if (followCount > 0) append("（含跟随默认 $followCount）")
+                            }
+                        add(PolicySection("combo-$kw-$fg-$gd", title, group))
                     }
-                }
-                val follow = sortedRows.filterNot { it.explicit }
-                if (follow.isNotEmpty()) {
-                    add(
-                        PolicySection(
-                            "default",
-                            "跟随默认（${defaultPolicy.label}）· ${follow.size}",
-                            follow,
-                        ),
-                    )
-                }
-                val offGroup = sortedRows.filter { it.explicit && it.policy == AppPolicy.OFF }
-                if (offGroup.isNotEmpty()) {
-                    add(PolicySection(AppPolicy.OFF.value, "${AppPolicy.OFF.label} · ${offGroup.size}", offGroup))
                 }
             }
         }
@@ -376,18 +438,31 @@ fun PolicyPage() {
     }
 
     /**
-     * 批量设置。
+     * 批量设置（方向二：三路一起写）。
      *
+     * 词捕 / GKD 两路合成四态写 [AppPolicies.withPolicy]，明鉴单独写显式名单。
      * 逐条套用同一个「上一版 settings」，而不是每条都读一次仓库：
      * 后者在几十上百个应用时会把 updateSettings 写成 N 次，每次都要通知全部订阅者。
      */
-    fun applyMany(appIds: Collection<String>, policy: AppPolicy) {
+    fun applyMany(
+        appIds: Collection<String>,
+        keywordOn: Boolean,
+        rulesOn: Boolean,
+        fingerOn: Boolean,
+    ) {
+        val policy =
+            when {
+                keywordOn && rulesOn -> AppPolicy.BOTH
+                keywordOn -> AppPolicy.KEYWORD
+                rulesOn -> AppPolicy.RULE
+                else -> AppPolicy.OFF
+            }
         var nextSettings = SettingsRepository.settings.value
         var nextBlocked = SettingsRepository.blockMatchAppList.value
         appIds.forEach { appId ->
             val (settings, blockedList) =
                 AppPolicies.withPolicy(nextSettings, nextBlocked, appId, policy)
-            nextSettings = settings
+            nextSettings = AppPolicies.withFingerOn(settings, appId, fingerOn)
             nextBlocked = blockedList
         }
         SettingsRepository.updateSettings { nextSettings }
@@ -442,7 +517,11 @@ fun PolicyPage() {
                 }
             } else {
                 SjGroup(null) {
-                    GlobalPolicyCard(defaultPolicy) { editingDefault = true }
+                    GlobalPolicyCard(
+                        defaultPolicy.keywordOn,
+                        defaultPolicy.rulesOn,
+                        defaultFingerOn,
+                    ) { editingDefault = true }
                 }
             }
 
@@ -459,8 +538,8 @@ fun PolicyPage() {
                 )
                 if (!selectionMode) {
                     Spacer(Modifier.width(4.dp))
-                    GkIconButton(
-                        imageVector = GkIcons.Check,
+                    SjIconButton(
+                        imageVector = SjIcons.Check,
                         onClick = { selectionMode = true },
                         contentDescription = "批量选择",
                     )
@@ -480,10 +559,12 @@ fun PolicyPage() {
                         groupType = it
                         SettingsRepository.updateSettings { s -> s.copy(policyGroupType = it) }
                     },
-                    mode = modeFilter,
-                    onMode = {
-                        modeFilter = it
-                        SettingsRepository.updateSettings { s -> s.copy(policyModeFilter = it.name) }
+                    engine = engineFilter,
+                    onEngine = { next ->
+                        engineFilter = next
+                        SettingsRepository.updateSettings { s ->
+                            s.copy(policyEngineFilter = PolicyEngineFilter.serialize(next))
+                        }
                     },
                     rule = ruleFilter,
                     ruleCounts = ruleCounts,
@@ -513,12 +594,12 @@ fun PolicyPage() {
                                 title = "没有匹配的应用",
                                 value =
                                     when {
+                                        engineFilter.isNotEmpty() ->
+                                            "「${engineFilter.joinToString("+") { it.label }}」下暂时没有应用"
                                         ruleFilter == PolicyRuleFilter.BLOCKED ->
                                             "「未生效」下暂时没有应用"
                                         ruleFilter == PolicyRuleFilter.HAS ->
                                             "「有规则」下暂时没有应用"
-                                        modeFilter != PolicyModeFilter.ALL ->
-                                            "「${modeFilter.label}」下暂时没有应用"
                                         else -> "换个词或筛选试试"
                                     },
                             )
@@ -545,7 +626,9 @@ fun PolicyPage() {
                             app = row.app,
                             policy = row.policy,
                             followed = !row.explicit,
-                            keywordMuted = row.keywordMuted,
+                            keywordOn = row.keywordOn,
+                            rulesOn = row.rulesOn,
+                            fingerOn = row.fingerOn,
                             hits = row.hits,
                             ruleStat = ruleStats[row.app.id],
                             isFirst = index == 0,
@@ -575,16 +658,29 @@ fun PolicyPage() {
     }
 
     if (editingDefault) {
-        PolicyDialog(
-            title = "全局模式",
-            current = defaultPolicy,
-            allowReset = false,
+        EngineTriplePickDialog(
+            title = "全局默认 · 三路引擎",
+            subtitle = "没单独设置的应用走这里；关掉的路不生效",
+            initKeyword = defaultPolicy.keywordOn,
+            initRules = defaultPolicy.rulesOn,
+            initFinger = defaultFingerOn,
             onDismiss = { editingDefault = false },
-            onPick = { policy ->
+            onConfirm = { keywordOn, rulesOn, fingerOn ->
                 editingDefault = false
-                SettingsRepository.updateSettings { AppPolicies.withDefaultPolicy(it, policy) }
+                val policy =
+                    when {
+                        keywordOn && rulesOn -> AppPolicy.BOTH
+                        keywordOn -> AppPolicy.KEYWORD
+                        rulesOn -> AppPolicy.RULE
+                        else -> AppPolicy.OFF
+                    }
+                SettingsRepository.updateSettings { s ->
+                    AppPolicies.withDefaultFingerOn(
+                        AppPolicies.withDefaultPolicy(s, policy),
+                        fingerOn,
+                    )
+                }
             },
-            onReset = {},
         )
     }
 
@@ -602,7 +698,6 @@ fun PolicyPage() {
             stat = ruleStats[editing],
             catalog = appIndex,
             onDismiss = { editingApp = null },
-            onPick = { policy -> apply(editing, policy) },
             onReset = { reset(editing) },
             // 两行账本拆成两个目标页：订阅规则只看订阅组，本地规则只看一指+自定义，
             // 各看各的，不再在一页里把订阅和本地堆在一起。
@@ -619,19 +714,19 @@ fun PolicyPage() {
 
     if (batchDialog) {
         val count = selected.size
-        PolicyDialog(
+        EngineTriplePickDialog(
             title = "给 $count 个应用设置",
-            current = null,
-            allowReset = false,
+            subtitle = "三路一起写入；初始为当前全局默认，拨动后应用",
+            initKeyword = defaultPolicy.keywordOn,
+            initRules = defaultPolicy.rulesOn,
+            initFinger = defaultFingerOn,
             onDismiss = { batchDialog = false },
-            onPick = { policy ->
+            onConfirm = { keywordOn, rulesOn, fingerOn ->
                 batchDialog = false
-                val targets = selected
-                applyMany(targets, policy)
+                applyMany(selected, keywordOn, rulesOn, fingerOn)
                 selectionMode = false
                 selected = emptySet()
             },
-            onReset = {},
         )
     }
 }
@@ -644,7 +739,12 @@ fun PolicyPage() {
  * 一行指路小字，外层仍是 SjGroup，圆角描边跟别的卡一致。
  */
 @Composable
-private fun GlobalPolicyCard(policy: AppPolicy, onClick: () -> Unit) {
+private fun GlobalPolicyCard(
+    keywordOn: Boolean,
+    rulesOn: Boolean,
+    fingerOn: Boolean,
+    onClick: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -654,14 +754,14 @@ private fun GlobalPolicyCard(policy: AppPolicy, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "全局模式",
+                    "全局默认",
                     fontSize = 15.5.sp,
                     color = SjColor.TextMain,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.2.sp,
                 )
                 Text(
-                    "没有单独设置的应用都用这个",
+                    "没单独设置的应用，三路引擎走这里",
                     fontSize = 12.sp,
                     color = Color(0xFF6F8578),
                     modifier = Modifier.padding(top = 4.dp),
@@ -672,8 +772,12 @@ private fun GlobalPolicyCard(policy: AppPolicy, onClick: () -> Unit) {
                 modifier = Modifier.padding(top = 1.dp),
             ) {
                 Text(
-                    policy.label,
-                    fontSize = 13.sp,
+                    buildString {
+                        append("词捕").append(if (keywordOn) "✓" else "✗")
+                        append(" 明鉴").append(if (fingerOn) "✓" else "✗")
+                        append(" GKD").append(if (rulesOn) "✓" else "✗")
+                    },
+                    fontSize = 11.5.sp,
                     color = SjColor.Green,
                     fontWeight = FontWeight.Medium,
                 )
@@ -688,7 +792,7 @@ private fun GlobalPolicyCard(policy: AppPolicy, onClick: () -> Unit) {
                 .background(Color(0xFFF0F4EF)),
         )
         Text(
-            "跳不过的应用，请在下方应用内开启 GKD 引擎或双引擎叠加",
+            "三路各自独立：关掉的路不生效。单独调整请点下方应用；批量设置同样三路。",
             fontSize = 11.5.sp,
             color = SjColor.Foot,
             lineHeight = 18.sp,
@@ -704,15 +808,15 @@ private fun GlobalPolicyCard(policy: AppPolicy, onClick: () -> Unit) {
  * 上去菜单有 736dp，从漏斗下方展开只剩 540dp，最后两组必须滚动才看得到。换成
  * FlowRow 药丸后整块约 310dp，一屏放完还剩三分之一。
  *
- * 单选组（排序 / 按模式）点完立即关；复选组（显示范围 / 筛选）不关，因为经常要
- * 连点两下（比如先关系统应用再勾只看单独设置）。
+ * 单选组（排序 / 规则）点完立即关；复选组（引擎 / 显示范围）不关，因为经常要
+ * 连点几下（比如勾选捕+明鉴，或先关系统应用再勾只看单独设置）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PolicyFilterButton(
     sort: Int,
     groupType: Int,
-    mode: PolicyModeFilter,
+    engine: Set<PolicyEngineFilter>,
     rule: PolicyRuleFilter,
     ruleCounts: Pair<Int, Int>,
     expanded: Boolean,
@@ -720,13 +824,13 @@ private fun PolicyFilterButton(
     onDismiss: () -> Unit,
     onSort: (AppSort) -> Unit,
     onGroupType: (Int) -> Unit,
-    onMode: (PolicyModeFilter) -> Unit,
+    onEngine: (Set<PolicyEngineFilter>) -> Unit,
     onRule: (PolicyRuleFilter) -> Unit,
 ) {
     Box {
-        GkFilterIconButton(
+        SjFilterIconButton(
             filtered =
-                mode != PolicyModeFilter.ALL ||
+                engine.isNotEmpty() ||
                     rule != PolicyRuleFilter.ALL ||
                     sort != AppSort.ByAppName.value ||
                     // 默认只看用户应用，勾了系统应用才算「已筛选」
@@ -750,14 +854,25 @@ private fun PolicyFilterButton(
                     )
                 }
             }
-            PolicyChipGroup(title = "按模式", hint = "单选") {
-                PolicyModeFilter.entries.forEach { option ->
+            PolicyChipGroup(title = "引擎", hint = "可多选") {
+                PolicyEngineFilter.entries.forEach { option ->
+                    val selected = option in engine
                     PolicyChip(
                         text = option.label,
-                        selected = mode == option,
+                        selected = selected,
+                        checkable = true,
                         onClick = {
-                            onMode(option)
-                            onDismiss()
+                            val next =
+                                if (option == PolicyEngineFilter.DISABLED) {
+                                    // 禁用与其它互斥：点禁用清空其它；再点一次取消（回到不过滤）
+                                    if (selected) emptySet() else setOf(PolicyEngineFilter.DISABLED)
+                                } else {
+                                    // 点任一引擎路：先撤销禁用，再切换该路
+                                    val base = engine - PolicyEngineFilter.DISABLED
+                                    if (selected) base - option else base + option
+                                }
+                            onEngine(next)
+                            // 多选组不关菜单，方便连点
                         },
                     )
                 }
@@ -884,7 +999,7 @@ private fun PolicyChip(
     ) {
         if (selected && checkable) {
             Icon(
-                imageVector = GkIcons.Check,
+                imageVector = SjIcons.Check,
                 contentDescription = null,
                 tint = SjColor.Green,
                 modifier = Modifier.size(11.dp),
@@ -907,7 +1022,9 @@ private fun PolicyRow(
     app: AppInfo,
     policy: AppPolicy,
     followed: Boolean,
-    keywordMuted: Boolean,
+    keywordOn: Boolean,
+    rulesOn: Boolean,
+    fingerOn: Boolean,
     hits: Int,
     ruleStat: AppRuleStat?,
     isFirst: Boolean,
@@ -938,7 +1055,7 @@ private fun PolicyRow(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GkAppIcon(appId = app.id, size = 26.dp, catalog = catalog)
+            SjAppIcon(appId = app.id, size = 26.dp, catalog = catalog)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -951,15 +1068,19 @@ private fun PolicyRow(
                 )
                 Text(
                     buildString {
-                        append(policy.label)
+                        append("词捕")
+                        append(if (keywordOn) "✓" else "✗")
+                        append(" 明鉴")
+                        append(if (fingerOn) "✓" else "✗")
+                        append(" GKD")
+                        append(if (rulesOn) "✓" else "✗")
                         if (followed) append("（默认）")
-                        if (keywordMuted) append(" · 词捕已单关")
                         if (hits > 0) append(" · 命中 $hits 次")
                     },
                     fontSize = 11.sp,
                     color =
-                        if (policy == AppPolicy.OFF) SjColor.Foot
-                        else if (keywordMuted) SjColor.Warn
+                        if (!keywordOn && !rulesOn && !fingerOn) SjColor.Foot
+                        else if (!keywordOn || !rulesOn || !fingerOn) SjColor.Warn
                         else SjColor.TextSub,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -987,27 +1108,52 @@ private fun PolicyRow(
 }
 
 /**
- * 行尾的规则条数胶囊。
+ * 行尾的规则条数胶囊（1.8.0h：兼显任务组）。
  *
- * 只在真的有规则时画：1000 多个应用里绝大多数没有规则，全画成灰块会把列表
- * 变成噪点。模式把规则挡住时换琥珀色并加「未生效」，这是「设了却没跑」的
- * 唯一提示位，比进二级页才发现要早得多。
+ * 只在真的有规则或任务组时画：1000 多个应用里绝大多数没有规则，全画成灰块会把列表
+ * 变成噪点。[stat.total] 口径不变（只算规则条数，不含任务组），任务组作为独立的蓝色
+ * 「组 N / 任务组 N」角标附加显示，不污染「条数」语义：
+ * - 有规则：显示「N 条」（模式挡住时加琥珀「 · 未生效」），有任务组再追加蓝色「 · 组 M」；
+ * - 只有任务组：显示蓝色「任务组 M」，不写「条」、也不带「未生效」——任务组走自己的
+ *   enabled，不受 GKD 规则总开关 rulesOn 管辖，套用「未生效」会造成新的黑箱。
+ * 「未生效」只跟条数，是「设了却没跑」的唯一提示位，比进二级页才发现要早得多。
  */
 @Composable
 private fun RuleCountPill(stat: AppRuleStat?, blocked: Boolean) {
     val total = stat?.total ?: 0
-    if (total <= 0) return
+    val groups = stat?.fingerGroups ?: 0
+    if (total <= 0 && groups <= 0) return
+    val groupBlue = Color(0xFF2F5FA8)
+    val text =
+        buildAnnotatedString {
+            if (total > 0) {
+                append(if (blocked) "$total 条 · 未生效" else "$total 条")
+                if (groups > 0) {
+                    pushStyle(SpanStyle(color = groupBlue, fontWeight = FontWeight.SemiBold))
+                    append(" · 组 $groups")
+                    pop()
+                }
+            } else {
+                pushStyle(SpanStyle(color = groupBlue, fontWeight = FontWeight.SemiBold))
+                append("任务组 $groups")
+                pop()
+            }
+        }
+    val bg =
+        if (total <= 0) Color(0xFFE8F0FB)
+        else if (blocked) Color(0xFFFBF2E3)
+        else Color(0xFFEDF7DC)
     Text(
-        text = if (blocked) "$total 条 · 未生效" else "$total 条",
+        text = text,
         fontSize = 10.5.sp,
-        color = if (blocked) Color(0xFFA8762F) else Color(0xFF3F6B1E),
-        fontWeight = if (blocked) FontWeight.Normal else FontWeight.SemiBold,
+        color = if (total > 0) (if (blocked) Color(0xFFA8762F) else Color(0xFF3F6B1E)) else groupBlue,
+        fontWeight = if (total <= 0 || blocked) FontWeight.Normal else FontWeight.SemiBold,
         maxLines = 1,
         modifier =
             Modifier
                 .padding(start = 6.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(if (blocked) Color(0xFFFBF2E3) else Color(0xFFEDF7DC))
+                .background(bg)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -1030,16 +1176,24 @@ private fun AppPolicySheet(
     stat: AppRuleStat?,
     catalog: Map<String, AppInfo>,
     onDismiss: () -> Unit,
-    onPick: (AppPolicy) -> Unit,
     onReset: () -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenLocalRules: () -> Unit,
 ) {
     val total = stat?.total ?: 0
+    val groupCount = stat?.fingerGroups ?: 0
+    val groupsOn = stat?.fingerGroupsOn ?: 0
     val running = if (current.rulesOn) stat?.running ?: 0 else 0
-    // 单应用通道开关直接读仓库：开关一拨就重组，不用把状态从外层传进来
+    // 三路开关直接读仓库：开关一拨就重组，不用把状态从外层传进来
     val store by SettingsRepository.settings.collectAsStateWithLifecycle()
-    val keywordAllowed = appId !in store.keywordOffApps
+    val kwEnabled by SjKeywordStore.state.collectAsStateWithLifecycle()
+    val blocked by SettingsRepository.blockMatchAppList.collectAsStateWithLifecycle()
+    // 与列表副标题同一个口径：词捕这一路的「最终是否生效」（四态 + 单应用名单）。
+    // 之前这里只看 keywordOffApps 名单，导致全局 GKD 态下列表显示词捕✗、弹层开关却开，真假不分。
+    val keywordAllowed = AppPolicies.keywordChannelOn(store, blocked, appId)
+    val rulesAllowed = AppPolicies.rulesOn(store, blocked, appId)
+    val fingerAllowed = AppPolicies.fingerOn(store, appId)
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1072,7 +1226,7 @@ private fun AppPolicySheet(
                 Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GkAppIcon(appId = appId, size = 36.dp, catalog = catalog)
+                SjAppIcon(appId = appId, size = 36.dp, catalog = catalog)
                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
                     Text(
                         appName,
@@ -1084,7 +1238,7 @@ private fun AppPolicySheet(
                     )
                     Text(
                         buildString {
-                            append(current.label)
+                            append("词捕${if (keywordAllowed) "开" else "关"} · 明鉴${if (fingerAllowed) "开" else "关"} · GKD${if (rulesAllowed) "开" else "关"}")
                             if (followed) append(" · 跟随默认")
                             if (hits > 0) append(" · 命中 $hits 次")
                         },
@@ -1112,7 +1266,7 @@ private fun AppPolicySheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "模式",
+                    "引擎开关",
                     fontSize = 12.sp,
                     color = SjColor.TextSub,
                     fontWeight = FontWeight.Medium,
@@ -1129,21 +1283,39 @@ private fun AppPolicySheet(
                     )
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AppPolicy.entries.forEach { policy ->
-                    SjModeChip(policy.label, policy == current) { onPick(policy) }
-                }
-            }
-            EngineChannelBlock(
-                engineOn = current.keywordOn,
+            EngineTripleBlock(
                 keywordAllowed = keywordAllowed,
-                globalKeywordOn = store.keywordEnabled,
+                rulesAllowed = rulesAllowed,
+                fingerAllowed = fingerAllowed,
+                globalKeywordOn = kwEnabled.keywordEnabled,
                 onKeyword = { on ->
+                    // 与 GKD 路对称：写回四态（真正决定词捕跑不跑），并清掉名单残留，
+                    // 避免名单里遗留的关闭项让开关拨不动、真假不分。
+                    val (next, nextBlocked) =
+                        AppPolicies.withKeywordOn(
+                            SettingsRepository.settings.value,
+                            SettingsRepository.blockMatchAppList.value,
+                            appId,
+                            keywordOn = on,
+                        )
+                    val cleaned = AppPolicies.withChannel(next, appId, keywordOn = true)
+                    SettingsRepository.updateSettings { cleaned }
+                    scope.launch { SettingsRepository.saveBlockMatchAppList(nextBlocked) }
+                },
+                onRules = { on ->
+                    val (next, nextBlocked) =
+                        AppPolicies.withRulesOn(
+                            SettingsRepository.settings.value,
+                            SettingsRepository.blockMatchAppList.value,
+                            appId,
+                            rulesOn = on,
+                        )
+                    SettingsRepository.updateSettings { next }
+                    scope.launch { SettingsRepository.saveBlockMatchAppList(nextBlocked) }
+                },
+                onFinger = { on ->
                     SettingsRepository.updateSettings {
-                        AppPolicies.withChannel(it, appId, keywordOn = on)
+                        AppPolicies.withFingerOn(it, appId, fingerOn = on)
                     }
                 },
             )
@@ -1173,9 +1345,9 @@ private fun AppPolicySheet(
                 }
             }
 
-            if (total == 0) {
+            if (total == 0 && groupCount == 0) {
                 Text(
-                    "这个应用还没有规则。一指采集的或手写的规则组都会记在这里。",
+                    "这个应用还没有规则。指法、手写的规则组或任务组都会记在这里。",
                     fontSize = 11.5.sp,
                     color = SjColor.TextSub,
                     lineHeight = 18.sp,
@@ -1207,9 +1379,19 @@ private fun AppPolicySheet(
                 }
                 if (stat != null && stat.fingerRules > 0) {
                     SheetRuleRow(
-                        title = "一指规则",
+                        title = "指法",
                         subtitle = "闪净一指采集",
                         value = "${stat.fingerRules} 条",
+                        onClick = onOpenLocalRules,
+                    )
+                }
+                // 任务组：单独成行，不计入「共 N 条」（它是多步骤流程，不是一条规则）。
+                // 启停状态只看任务组自身 enabled，不叠加明鉴引擎总开关。
+                if (groupCount > 0) {
+                    SheetRuleRow(
+                        title = "任务组",
+                        subtitle = if (groupsOn > 0) "明鉴 · $groupsOn 组启用" else "明鉴 · 全部停用",
+                        value = "$groupCount 组",
                         onClick = onOpenLocalRules,
                     )
                 }
@@ -1223,7 +1405,7 @@ private fun AppPolicySheet(
                 }
             }
 
-            if (total > 0 && !current.rulesOn) {
+            if (total > 0 && !rulesAllowed) {
                 val warnShape = RoundedCornerShape(12.dp)
                 Row(
                     Modifier
@@ -1236,14 +1418,14 @@ private fun AppPolicySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "现在是「${current.label}」，上面 $total 条一条都不会跑。",
+                        "本应用的 GKD 引擎已关，上面 $total 条一条都不会跑。",
                         fontSize = 11.5.sp,
                         color = Color(0xFF8A5F22),
                         lineHeight = 18.sp,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        "改成双引擎叠加",
+                        "开启 GKD",
                         fontSize = 11.5.sp,
                         color = SjColor.Green,
                         fontWeight = FontWeight.SemiBold,
@@ -1251,7 +1433,17 @@ private fun AppPolicySheet(
                         modifier =
                             Modifier
                                 .padding(start = 8.dp)
-                                .clickable { onPick(AppPolicy.BOTH) },
+                                .clickable {
+                                    val (next, nextBlocked) =
+                                        AppPolicies.withRulesOn(
+                                            SettingsRepository.settings.value,
+                                            SettingsRepository.blockMatchAppList.value,
+                                            appId,
+                                            rulesOn = true,
+                                        )
+                                    SettingsRepository.updateSettings { next }
+                                    scope.launch { SettingsRepository.saveBlockMatchAppList(nextBlocked) }
+                                },
                     )
                 }
             }
@@ -1277,64 +1469,72 @@ private fun AppPolicySheet(
  * 不靠开关假装生效。模式不含语义引擎时整块置灰，但保留用户设过的值，
  * 切回词捕引擎原样恢复。角探已在 1.4.8 移除，这里只剩词捕一项。
  */
+/**
+ * 三路引擎开关（方案一）：词捕 / 明鉴 / GKD 各自独立，互不牵连。
+ * 每一路都显示本应用状态 + 全局总闸是否放行，关掉的开关不会假装生效。
+ */
 @Composable
-private fun EngineChannelBlock(
-    engineOn: Boolean,
+private fun EngineTripleBlock(
     keywordAllowed: Boolean,
+    rulesAllowed: Boolean,
+    fingerAllowed: Boolean,
     globalKeywordOn: Boolean,
     onKeyword: (Boolean) -> Unit,
+    onRules: (Boolean) -> Unit,
+    onFinger: (Boolean) -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier
             .padding(top = 13.dp)
             .fillMaxWidth()
-            .alpha(if (engineOn) 1f else 0.45f)
             .clip(shape)
             .background(Color(0xFFF4F9F0))
             .border(1.dp, Color(0xFFDFEBD5), shape)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "词捕引擎 · 本应用",
+                "引擎开关 · 本应用",
                 fontSize = 12.sp,
                 color = SjColor.Green,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.2.sp,
             )
-            Spacer(Modifier.weight(1f))
-            val tagShape = RoundedCornerShape(8.dp)
-            Text(
-                when {
-                    !engineOn -> "当前模式不跑"
-                    !keywordAllowed -> "已单独设置"
-                    else -> "默认允许"
-                },
-                fontSize = 10.sp,
-                color = if (engineOn) Color(0xFF5C7A63) else Color(0xFF8A5F22),
-                modifier =
-                    Modifier
-                        .clip(tagShape)
-                        .background(if (engineOn) Color.White else Color(0xFFFDF4E6))
-                        .border(1.dp, if (engineOn) Color(0xFFDFEBD5) else Color(0xFFF3E4CB), tagShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-            )
         }
         ChannelSwitchRow(
-            title = "词捕",
-            subtitle = "认字 · 倒计时确认",
+            title = "词捕引擎",
+            subtitle = "认字跳过 · 语义树",
             state =
                 when {
-                    !engineOn -> "当前模式不跑"
                     !keywordAllowed -> "本应用已关"
                     !globalKeywordOn -> "全局「词捕」未开，暂不生效"
                     else -> "生效中"
                 },
-            active = engineOn && keywordAllowed && globalKeywordOn,
+            active = keywordAllowed && globalKeywordOn,
             checked = keywordAllowed,
-            enabled = engineOn,
+            enabled = true,
             onChange = onKeyword,
+        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+        ChannelSwitchRow(
+            title = "明鉴引擎",
+            subtitle = "指法 · 自有 matcher",
+            state = if (fingerAllowed) "生效中" else "本应用已关",
+            active = fingerAllowed,
+            checked = fingerAllowed,
+            enabled = true,
+            onChange = onFinger,
+        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+        ChannelSwitchRow(
+            title = "GKD 引擎",
+            subtitle = "订阅 / 本地手写规则",
+            state = if (rulesAllowed) "生效中" else "本应用已关",
+            active = rulesAllowed,
+            checked = rulesAllowed,
+            enabled = true,
+            onChange = onRules,
         )
     }
 }
@@ -1380,7 +1580,7 @@ private fun ChannelSwitchRow(
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
-        GkSwitch(
+        SjSwitch(
             checked = checked,
             onCheckedChange = if (enabled) onChange else null,
             enabled = enabled,
@@ -1466,7 +1666,11 @@ private fun buildAppRuleStats(
         if (running > 0) subRunning[appId] = running
     }
 
-    val fingersByApp = SjRuleStore.entriesOf(snap).groupBy { it.appId }
+    val fingerData = SjFingerStore.snapshot()
+    val fingersByApp = fingerData.rules.groupBy { it.packageName }
+    // 任务组按关联应用聚合：只有任务组的应用也要进账本（Q1 同口径），
+    // 启停只看任务组自身 enabled + 有步骤，不叠加明鉴引擎总开关。
+    val groupsByApp = fingerData.groups.filter { it.packageName.isNotBlank() }.groupBy { it.packageName }
     val handsByApp =
         SjRuleStore.localGroupsOf(snap)
             .filter { it.appId != null }
@@ -1485,11 +1689,13 @@ private fun buildAppRuleStats(
     val ids =
         subGroups.keys +
             fingersByApp.keys +
+            groupsByApp.keys +
             handsByApp.keys +
             globalCounts.filterValues { it > 0 }.keys
 
     return ids.associateWith { appId ->
         val fingers = fingersByApp[appId].orEmpty()
+        val fingerGroups = groupsByApp[appId].orEmpty()
         val hands = handsByApp[appId].orEmpty()
         val names = subNames[appId]
         AppRuleStat(
@@ -1501,7 +1707,9 @@ private fun buildAppRuleStats(
                     if (it.size == 1) it.first() else "${it.first()} 等 ${it.size} 个订阅"
                 },
             fingerRules = fingers.size,
-            fingerRunning = fingers.count { it.spec.status && localGroupOn(appId, it.groupKey) },
+            fingerRunning = if (fingerData.fingerEnabled) fingers.count { it.status } else 0,
+            fingerGroups = fingerGroups.size,
+            fingerGroupsOn = fingerGroups.count { it.enabled && it.steps.isNotEmpty() },
             handGroups = hands.size,
             handRules = hands.sumOf { it.ruleCount },
             handRunning = hands.filter { localGroupOn(appId, it.groupKey) }.sumOf { it.ruleCount },
@@ -1510,50 +1718,74 @@ private fun buildAppRuleStats(
     }
 }
 
+/**
+ * 三路引擎勾选弹层（方向二）：全局默认 / 批量设置共用。
+ *
+ * 词捕 / 明鉴 / GKD 三路各自一个开关，拨到哪路生效、不勾不生效。
+ * 三个开关是弹层内的本地状态，点「确定」才一次性写回，避免拨一路就落库。
+ */
 @Composable
-private fun PolicyDialog(
+private fun EngineTriplePickDialog(
     title: String,
-    current: AppPolicy?,
-    allowReset: Boolean,
+    subtitle: String,
+    initKeyword: Boolean,
+    initRules: Boolean,
+    initFinger: Boolean,
     onDismiss: () -> Unit,
-    onPick: (AppPolicy) -> Unit,
-    onReset: () -> Unit,
+    onConfirm: (keywordOn: Boolean, rulesOn: Boolean, fingerOn: Boolean) -> Unit,
 ) {
+    var keyword by remember { mutableStateOf(initKeyword) }
+    var rules by remember { mutableStateOf(initRules) }
+    var finger by remember { mutableStateOf(initFinger) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column {
-                AppPolicy.entries.forEach { policy ->
-                    Row(
+                Text(subtitle, fontSize = 11.5.sp, color = SjColor.TextSub, lineHeight = 17.sp)
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFF4F9F0))
+                        .border(1.dp, Color(0xFFDFEBD5), RoundedCornerShape(14.dp)),
+                ) {
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { onPick(policy) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
-                        RadioButton(
-                            selected = policy == current,
-                            onClick = { onPick(policy) },
-                            colors =
-                                RadioButtonDefaults.colors(
-                                    selectedColor = SjColor.Green,
-                                    unselectedColor = SjColor.Foot,
-                                ),
-                        )
-                        Column(Modifier.padding(start = 6.dp)) {
-                            Text(policy.label, fontSize = 15.sp, color = SjColor.TextMain)
-                            Text(policy.description, fontSize = 11.sp, color = SjColor.TextSub)
-                        }
+                        TriplePickRow("词捕引擎", "认字跳过 · 语义树", keyword) { keyword = it }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+                        TriplePickRow("明鉴引擎", "指法 · 自有 matcher", finger) { finger = it }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+                        TriplePickRow("GKD 引擎", "订阅 / 本地手写规则", rules) { rules = it }
                     }
                 }
             }
         },
         confirmButton = {
-            if (allowReset) {
-                TextButton(onClick = onReset) { Text("恢复默认") }
-            }
+            TextButton(onClick = { onConfirm(keyword, rules, finger) }) { Text("确定") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+@Composable
+private fun TriplePickRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, fontSize = 14.sp, color = SjColor.TextMain, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, fontSize = 10.5.sp, color = Color(0xFF7C9083), modifier = Modifier.padding(top = 2.dp))
+        }
+        SjSwitch(checked = checked, onCheckedChange = onChange)
+    }
 }

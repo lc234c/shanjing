@@ -33,13 +33,15 @@ import kotlinx.coroutines.launch
 import li.gkd.app.settings.AppPolicies
 import li.gkd.app.settings.AppPolicy
 import li.gkd.app.settings.SettingsRepository
+import app.shanjing.keyword.SjKeywordStore
 
 @Composable
 fun AppChannelCard(appId: String) {
     val store by SettingsRepository.settings.collectAsStateWithLifecycle()
     val blocked by SettingsRepository.blockMatchAppList.collectAsStateWithLifecycle()
+    val kwEnabled by SjKeywordStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    if (!store.keywordEnabled) return
+    if (!kwEnabled.keywordEnabled) return
 
     val policy = AppPolicies.of(store, blocked, appId)
     val enabled = policy.keywordOn

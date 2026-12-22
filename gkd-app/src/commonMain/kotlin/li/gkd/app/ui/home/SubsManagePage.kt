@@ -343,7 +343,7 @@ fun subsManagePage(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "右上角 ＋ 粘贴订阅链接。一指规则和手写规则在「闪净一指」里，不占这里的位置。",
+                                    "右上角 ＋ 粘贴订阅链接。指法和手写规则在「闪净一指」里，不占这里的位置。",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,

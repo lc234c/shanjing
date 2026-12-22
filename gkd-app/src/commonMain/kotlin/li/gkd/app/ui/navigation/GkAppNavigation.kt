@@ -8,11 +8,16 @@ import li.gkd.app.ui.WebViewPage
 import li.gkd.app.ui.home.BlockA11ySetupPage
 import li.gkd.app.ui.home.HomePage
 import li.gkd.app.ui.home.DiagPage
+import li.gkd.app.ui.home.GkdHandRulesPage
+import li.gkd.app.ui.home.GkdPage
 import li.gkd.app.ui.home.KeywordPage
 import li.gkd.app.ui.home.PolicyPage
 import li.gkd.app.ui.home.SjRuleEditorPage
+import li.gkd.app.ui.home.SjGroupEditorPage
+import li.gkd.app.ui.home.SjRuleGroupEditorPage
 import li.gkd.app.ui.home.SjAppRulesPage
 import li.gkd.app.ui.home.SjRuleListPage
+import li.gkd.app.ui.home.SjDebugPage
 import li.gkd.app.ui.home.SelectorToolboxPage
 import li.gkd.app.ui.home.NotificationTextPage
 import li.gkd.app.ui.home.subsManageRoutePage
@@ -66,11 +71,16 @@ fun GkAppNavigation() {
                 PolicyRoute -> PolicyPage()
                 KeywordAppRoute -> PolicyPage()
                 DiagRoute -> DiagPage()
+                GkdRoute -> GkdPage()
+                GkdHandRulesRoute -> GkdHandRulesPage()
                 SjRuleListRoute -> SjRuleListPage()
+                SjDebugRoute -> SjDebugPage()
                 SelectorToolboxRoute -> SelectorToolboxPage()
                 is SjAppRulesRoute -> SjAppRulesPage(route)
                 SubsManageRoute -> subsManageRoutePage()
                 is SjRuleEditorRoute -> SjRuleEditorPage(route)
+                is SjGroupEditorRoute -> SjGroupEditorPage(route)
+                is SjRuleGroupEditorRoute -> SjRuleGroupEditorPage(route)
                 NotificationTextRoute -> NotificationTextPage()
                 WorkModeRoute -> WorkModePage()
                 AboutRoute -> AboutPage()

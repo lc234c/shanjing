@@ -50,16 +50,20 @@ import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import app.shanjing.runtime.appScope
 import li.gkd.app.META
-import li.gkd.app.appScope
 import li.gkd.app.service.A11yService
-import li.gkd.app.util.ToastUtils
+import app.shanjing.runtime.ShanjingToast
 
 actual fun startFingerRulePicker(): String? = SjPickerController.start()
 
 /** 失效规则重选修复：采集后覆盖这条旧规则，而不是新建。 */
 actual fun startFingerRuleReplace(spec: SjRuleSpec): String? =
     SjPickerController.startReplace(spec)
+
+/** 任务组步骤抓取：采集结果回调给组编辑器，不落库到单条列表。 */
+actual fun startFingerRuleCapture(onSpec: (SjRuleSpec) -> Unit): String? =
+    SjPickerController.startCapture(onSpec)
 
 /** 主色，与 SjColor.Green 保持一致（这里是原生 View 侧，不能引用 Compose 配色） */
 private const val ACCENT = 0xFF1B713D.toInt()
@@ -137,10 +141,13 @@ object SjPickerController {
     private var onBubbleTap: (() -> Unit)? = null
     /** 重选修复：非空时，框选确认后覆盖这条旧规则而不是新建。 */
     private var pendingReplace: SjRuleSpec? = null
+    /** 任务组步骤抓取：非空时，框选确认后把规则回调给组编辑器，不落库到单条列表。 */
+    private var pendingCapture: ((SjRuleSpec) -> Unit)? = null
 
     /** 一指采集：复用悬浮球外壳，点球后进入框选（行为与旧版一致）。 */
     fun start(): String? {
         pendingReplace = null
+        pendingCapture = null
         onBubbleTap = { openPicker() }
         return startBubble("已就绪：切到目标应用、滚到能看到按钮的位置，再点小圆钮；不想要了长按圆钮关闭")
     }
@@ -151,8 +158,20 @@ object SjPickerController {
      */
     fun startReplace(original: SjRuleSpec): String? {
         pendingReplace = original
+        pendingCapture = null
         onBubbleTap = { openPicker() }
         return startBubble("重选修复：切到目标应用、点小圆钮重新框选按钮，确认后覆盖旧规则；长按圆钮取消")
+    }
+
+    /**
+     * 任务组步骤抓取：复用悬浮球外壳，采到的规则回调给 [onSpec]，不写单条规则列表。
+     * 回调存活在单例里，切到目标应用再框选也不会丢。
+     */
+    fun startCapture(onSpec: (SjRuleSpec) -> Unit): String? {
+        pendingReplace = null
+        pendingCapture = onSpec
+        onBubbleTap = { openPicker() }
+        return startBubble("任务组步骤：切到目标应用、点小圆钮框住要点的按钮；确认后回填到步骤里；长按圆钮取消")
     }
 
     /**
@@ -172,13 +191,13 @@ object SjPickerController {
         service = svc
         if (overlay != null) return null
         if (bubble != null) {
-            ToastUtils.show("小圆钮已经在屏幕上了，切到目标应用再点它")
+            ShanjingToast.show("小圆钮已经在屏幕上了，切到目标应用再点它")
             return null
         }
         return runCatching { addBubble(svc) }
             .fold(
                 onSuccess = {
-                    ToastUtils.show(readyHint)
+                    ShanjingToast.show(readyHint)
                     null
                 },
                 onFailure = { "打开小圆钮失败：${it.message}" },
@@ -248,7 +267,7 @@ object SjPickerController {
             Runnable {
                 longPressed = true
                 removeBubble()
-                ToastUtils.show("小圆钮已关闭")
+                ShanjingToast.show("小圆钮已关闭")
             }
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -305,29 +324,31 @@ object SjPickerController {
         val svc = service ?: return
         val fg = currentFingerForeground()
         if (fg == null || fg.appId.isBlank()) {
-            ToastUtils.show("没读到当前应用，先把目标应用切到前台")
+            ShanjingToast.show("没读到当前应用，先把目标应用切到前台")
             return
         }
         if (fg.appId == META.appId) {
-            ToastUtils.show("请先切到目标应用，再点小圆钮")
+            ShanjingToast.show("请先切到目标应用，再点小圆钮")
             return
         }
         val targets = collectTargets(svc)
         if (targets.isEmpty()) {
-            ToastUtils.show("这一屏没读到控件。可能还在加载，等画面出来再点一次")
+            ShanjingToast.show("这一屏没读到控件。可能还在加载，等画面出来再点一次")
             return
         }
         removeBubble()
         val replacing = pendingReplace
         pendingReplace = null
+        val capture = pendingCapture
+        pendingCapture = null
         val layer =
-            PickerOverlay(svc, fg, targets, replacing) {
+            PickerOverlay(svc, fg, targets, replacing, capture) {
                 overlay = null
             }
         overlay = layer
         layer.show()
         // A1：进框选当场给一句明确反馈，解决"点了球、球没了、不知道发生了什么"。
-        ToastUtils.show("已进入框选：点目标按钮，点顶部「取消」退出")
+        ShanjingToast.show("已进入框选：点目标按钮，点顶部「取消」退出")
     }
 
     /**
@@ -468,6 +489,7 @@ private class PickerOverlay(
     private val fg: SjForeground,
     initialTargets: List<PickTarget>,
     private val replaceOriginal: SjRuleSpec? = null,
+    private val capture: ((SjRuleSpec) -> Unit)? = null,
     private val onClosed: () -> Unit,
 ) {
     private val wm = svc.wm
@@ -727,7 +749,8 @@ private class PickerOverlay(
             setOnClickListener { toParent() }
         }
         confirmBtn.apply {
-            text = if (replaceOriginal == null) "添加一指" else "替换一指"
+            text =
+                if (replaceOriginal == null) "添加一指" else "替换一指"
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -793,7 +816,7 @@ private class PickerOverlay(
                 added = true
             }.isSuccess
         if (!ok) {
-            ToastUtils.show("打开选择层失败，请重试")
+            ShanjingToast.show("打开选择层失败，请重试")
             finish()
             return
         }
@@ -853,10 +876,14 @@ private class PickerOverlay(
             topBox.visibility = View.VISIBLE
             hint.visibility = View.VISIBLE
             side.visibility = View.VISIBLE
+            // 两行引导：第一行说明当前状态，第二行固定告诉用户选错了怎么安全退出。
+            // 这里必须带上第二行——buildTop() 里设的两行文本会被本方法覆盖，
+            // 若此处只写单行，用户进框选后看到的就只剩第一行，误建规则的顾虑无法消除。
+            val exitHint = "点「取消」退出，不会误建规则"
             hint.text = if (onlyCount == 0) {
-                "这一屏没有带文字的按钮 · 已显示全部 ${targets.size} 个，点一个试试"
+                "这一屏没有带文字的按钮 · 已显示全部 ${targets.size} 个，点一个试试\n$exitHint"
             } else {
-                "点一下你要自动点的那个按钮"
+                "点一下你要自动点的那个按钮\n$exitHint"
             }
             return
         }
@@ -951,7 +978,7 @@ private class PickerOverlay(
         val parent = targets.firstOrNull { it.id == picked.parentId } ?: return
         selectedId = parent.id
         updateUi()
-        ToastUtils.show("已换成外层：${parent.label}")
+        ShanjingToast.show("已换成外层：${parent.label}")
     }
 
     private fun refreshTargets() {
@@ -970,20 +997,20 @@ private class PickerOverlay(
                     added = true
                 }.isSuccess
             if (!back) {
-                ToastUtils.show("选择层恢复失败")
+                ShanjingToast.show("选择层恢复失败")
                 finish()
                 return
             }
         }
         if (list.isEmpty()) {
-            ToastUtils.show("这一屏没读到控件")
+            ShanjingToast.show("这一屏没读到控件")
             return
         }
         targets = list
         selectedId = -1
         showAll = list.none { it.quality != SjQuality.Weak }
         updateUi()
-        ToastUtils.show("已刷新，共 ${list.size} 个控件")
+        ShanjingToast.show("已刷新，共 ${list.size} 个控件")
     }
 
     private fun confirm() {
@@ -992,15 +1019,22 @@ private class PickerOverlay(
         saving = true
         confirmBtn.isEnabled = false
         confirmBtn.text = "保存中…"
-        val spec = buildSpec(picked)
         val original = replaceOriginal
         appScope.launch {
-            val errors =
-                runCatching { SjRuleStore.upsert(spec, original) }
-                    .getOrElse { listOf(it.message ?: "保存失败") }
+            val spec = buildSpec(picked)
+            val errors: List<String> =
+                if (capture != null) {
+                    // 任务组步骤：回调给编辑器，不落库到单条规则列表。
+                    runCatching { capture(spec); emptyList<String>() }
+                        .getOrElse { listOf(it.message ?: "回填失败") }
+                } else {
+                    runCatching { app.shanjing.finger.SjFingerStore.upsert(spec, original) }
+                        .getOrElse { listOf(it.message ?: "保存失败") }
+                }
             saving = false
             confirmBtn.isEnabled = true
-            confirmBtn.text = if (original == null) "添加一指" else "替换一指"
+            confirmBtn.text =
+                if (capture != null) "回填步骤" else if (replaceOriginal == null) "添加一指" else "替换一指"
             if (errors.isEmpty()) {
                 showDone(picked)
             } else {

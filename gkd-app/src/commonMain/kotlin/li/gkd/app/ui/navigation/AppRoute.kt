@@ -69,11 +69,35 @@ data object BlockA11ySetupRoute : AppRoute {
 /** 诊断日志：词捕最近做了什么决策 */
 @Serializable data object DiagRoute : AppRoute
 
+/** GKD 继承功能聚合：订阅规则 + 手写规则 + 规则编写助手 */
+@Serializable data object GkdRoute : AppRoute
+
+/** GKD 手写规则管理：本地订阅里的规则组（编辑/匹配走 GKD） */
+@Serializable data object GkdHandRulesRoute : AppRoute
+
 /** 规则编写助手：给手写规则减负的四件工具（节点树/拼装/试运行/模板） */
 @Serializable data object SelectorToolboxRoute : AppRoute
 
 /** 本地规则总表：一指采集 + 手写，按应用合并 */
 @Serializable data object SjRuleListRoute : AppRoute
+
+/** 明鉴引擎调试面板：最近匹配明细 + 按应用分数门槛（1.8.0 可观测性） */
+@Serializable data object SjDebugRoute : AppRoute
+
+/**
+ * 任务组编辑器。payload 为空=新建，否则是组的 JSON（含若干步骤规则）。
+ * 用 @Serializable class 带一个可空字符串参数，避免把整段 JSON 塞进路由 key。
+ */
+@Serializable data class SjGroupEditorRoute(val payload: String = "") : AppRoute
+
+/**
+ * 应用内指法分组编辑器。payload 为空=新建，否则是分组 JSON。
+ * [appId] 是新分组预置的归属应用（从某应用详情页进入时带上）。
+ */
+@Serializable data class SjRuleGroupEditorRoute(
+    val payload: String = "",
+    val appId: String = "",
+) : AppRoute
 
 /** 应用规则页聚焦哪一类规则：本地（一指+自定义）或订阅组 */
 @Serializable

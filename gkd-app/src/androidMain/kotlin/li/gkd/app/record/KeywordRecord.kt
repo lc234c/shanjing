@@ -8,9 +8,9 @@
  */
 package li.gkd.app.record
 
-import li.gkd.app.appScope
+import app.shanjing.runtime.appScope
+import app.shanjing.runtime.launchLogged
 import li.gkd.app.keyword.KeywordSubscription
-import li.gkd.app.util.launchLogged
 
 object KeywordRecord {
     fun write(appId: String, activityId: String?) {
