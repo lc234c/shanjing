@@ -62,6 +62,27 @@ data class SjRuleSpec(
     val textType: Int = TEXT_EXACT,
     /** 用户备注，只用于展示 */
     val remark: String? = null,
+    /**
+     * 1.8.0j 应用内指法分组 id：归属 SjFingerRuleGroup.id；空表示未分组。
+     * 分组只做归类与批量开关，匹配行为不变；旧规则缺字段自动取空串，行为不变。
+     */
+    val groupId: String = "",
+    // ---------------------------------------------------------- 1.8.0 高级匹配参数
+    // 以下字段全部带默认值：旧规则缺字段时自动取默认，匹配行为与 1.7.9 完全一致。
+    /** 负向证据：节点文字含此串则否决（用来排除“关闭广告”之外的“关闭”按钮等） */
+    val excludeText: String? = null,
+    /** 负向证据：节点 id 含此串则否决 */
+    val excludeId: String? = null,
+    /** 负向证据：节点描述含此串则否决 */
+    val excludeDesc: String? = null,
+    /** 命中分数门槛，0/空=沿用默认判定；>0 时得分必须达到才命中（提高精度、减少误触） */
+    val minScore: Int? = null,
+    /** 各维度权重覆盖；留空=用默认值。默认值与 1.7.9 的硬编码分值完全一致。 */
+    val weightId: Int? = null,
+    val weightText: Int? = null,
+    val weightClass: Int? = null,
+    val weightDesc: Int? = null,
+    val weightGeometry: Int? = null,
 ) {
     // ------------------------------------------------------------------ 计算属性
     val hasIdentity: Boolean
@@ -116,6 +137,17 @@ data class SjRuleSpec(
     val frequencyText: String
         get() = if (frequency <= 0) "不限" else frequency.toString()
 
+    // ---- 生效权重：字段为空时取默认，保证旧规则行为不变 ----
+    val effWeightId: Int get() = weightId ?: DEFAULT_WEIGHT_ID
+    val effWeightText: Int get() = weightText ?: DEFAULT_WEIGHT_TEXT
+    val effWeightClass: Int get() = weightClass ?: DEFAULT_WEIGHT_CLASS
+    val effWeightDesc: Int get() = weightDesc ?: DEFAULT_WEIGHT_DESC
+    val effWeightGeometry: Int get() = weightGeometry ?: DEFAULT_WEIGHT_GEOMETRY
+    val effMinScore: Int get() = minScore ?: 0
+
+    val hasNegativeEvidence: Boolean
+        get() = !excludeText.isNullOrEmpty() || !excludeId.isNullOrEmpty() || !excludeDesc.isNullOrEmpty()
+
     /** 一行摘要，列表里显示 */
     fun summary(): String {
         val parts = mutableListOf<String>()
@@ -165,6 +197,21 @@ data class SjRuleSpec(
         if (doType == DO_CLICK_POSITION && (centerX == null || centerY == null)) {
             errors += "坐标点击需要同时填中心 X 与中心 Y"
         }
+        // 1.8.0 高级参数校验
+        listOf(
+            "分数门槛" to minScore,
+            "id权重" to weightId,
+            "文字权重" to weightText,
+            "类名权重" to weightClass,
+            "描述权重" to weightDesc,
+            "几何权重" to weightGeometry,
+        ).forEach { (name, value) ->
+            if (value != null && value < 0) errors += "$name 不能为负"
+        }
+        // 负向证据至少要有一个正向身份字段才有意义
+        if (hasNegativeEvidence && !hasIdentity) {
+            errors += "排除条件要配合至少一个正向指纹字段"
+        }
         return errors
     }
 
@@ -185,5 +232,12 @@ data class SjRuleSpec(
         const val TEXT_EXACT = 0
         const val TEXT_CONTAINS = 1
         const val TEXT_REGEX = 2
+
+        // 1.8.0 默认权重：与 1.7.9 evaluate() 里的硬编码分值逐项对齐
+        const val DEFAULT_WEIGHT_ID = 4
+        const val DEFAULT_WEIGHT_TEXT = 4
+        const val DEFAULT_WEIGHT_CLASS = 2
+        const val DEFAULT_WEIGHT_DESC = 3
+        const val DEFAULT_WEIGHT_GEOMETRY = 2
     }
 }

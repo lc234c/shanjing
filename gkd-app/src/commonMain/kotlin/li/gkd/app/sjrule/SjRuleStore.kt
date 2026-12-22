@@ -238,6 +238,38 @@ object SjRuleStore {
             }
             .getOrDefault(false)
 
+    /**
+     * 只删除某个应用的一指规则（lx 规则），保留同应用下的手写规则组。
+     * 一指与手写分属不同功能入口，删一指不应连带删掉 GKD 手写规则。
+     */
+    suspend fun removeAppFingerOnly(packageName: String): Boolean =
+        withContext(Dispatchers.IO) {
+            SubscriptionRepository.update(SubscriptionIds.LOCAL) { current ->
+                val apps = current.apps.toMutableList()
+                var changed = false
+                val iterator = apps.listIterator()
+                while (iterator.hasNext()) {
+                    val app = iterator.next()
+                    if (app.id != packageName) continue
+                    val groups = app.groups.toMutableList()
+                    val gIter = groups.listIterator()
+                    while (gIter.hasNext()) {
+                        val group = gIter.next()
+                        val kept = group.rules.filter { it.lx == null }
+                        if (kept.size != group.rules.size) {
+                            changed = true
+                            if (kept.isEmpty()) gIter.remove()
+                            else gIter.set(group.copy(rules = kept))
+                        }
+                    }
+                    if (groups.isEmpty()) iterator.remove()
+                    else iterator.set(app.copy(groups = groups))
+                }
+                if (!changed) current
+                else current.copy(apps = apps, version = current.version + 1)
+            }
+        }
+
     /** 整包清空（"删除该应用的全部自定义规则"） */
     suspend fun removeApp(packageName: String): Boolean =
         withContext(Dispatchers.IO) {

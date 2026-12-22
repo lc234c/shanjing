@@ -15,3 +15,9 @@ expect fun startFingerRulePicker(): String?
 
 /** 失效规则重选修复：采到的新规则覆盖 [spec]，而不是新建一条。 */
 expect fun startFingerRuleReplace(spec: SjRuleSpec): String?
+
+/**
+ * 任务组步骤抓取：采到的规则不落库到单条列表，而是通过 [onSpec] 回调交给调用方
+ * （组编辑器）填进一个步骤。无组编辑器在等时返回原因串。
+ */
+expect fun startFingerRuleCapture(onSpec: (SjRuleSpec) -> Unit): String?

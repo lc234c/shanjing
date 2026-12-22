@@ -56,7 +56,7 @@ import li.gkd.app.resources.*
 import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.ui.MainViewModel
 import li.gkd.app.ui.component.GkAlertDialog
-import li.gkd.app.ui.component.GkIcons
+import app.shanjing.ui.SjIcons
 import li.gkd.app.ui.navigation.AboutRoute
 import li.gkd.app.ui.navigation.NotificationTextRoute
 import li.gkd.app.ui.navigation.PrivilegeServiceRoute
@@ -101,7 +101,7 @@ fun settingsPage(
                         SjSwitchRow(
                             title = "显示提示",
                             checked = store.toastWhenClick,
-                            icon = GkIcons.FlashOn,
+                            icon = SjIcons.FlashOn,
                             subtitle = "确认跳过成功之后，在屏幕底部弹一条",
                         ) { on ->
                             SettingsRepository.updateSettings { it.copy(toastWhenClick = on) }
@@ -110,18 +110,18 @@ fun settingsPage(
                         SjSwitchRow(
                             title = "提示方式",
                             checked = store.useSystemToast,
-                            icon = GkIcons.Bolt,
+                            icon = SjIcons.Bolt,
                             subtitle = "关 = 无障碍悬浮窗",
                         ) { on ->
                             SettingsRepository.updateSettings { it.copy(useSystemToast = on) }
                         }
                         SjDivider(startIndent = 50)
-                        SjRow("提示文字", store.actionToast, icon = GkIcons.Edit, chevron = true) {
+                        SjRow("提示文字", store.actionToast, icon = SjIcons.Edit, chevron = true) {
                             toastDraft = store.actionToast
                             showToastEdit = true
                         }
                         SjDivider(startIndent = 50)
-                        SjRow("通知文案", "", icon = GkIcons.PageInfo, chevron = true) {
+                        SjRow("通知文案", "", icon = SjIcons.PageInfo, chevron = true) {
                             mainVm.navigator.navigate(NotificationTextRoute)
                         }
                         SjDivider()
@@ -138,20 +138,20 @@ fun settingsPage(
                         SjSwitchRow(
                             title = "常驻通知",
                             checked = platform.statusRunning && store.enableStatusService,
-                            icon = GkIcons.Notifications,
+                            icon = SjIcons.Notifications,
                         ) { host.setStatusServiceEnabled(it) }
                         SjDivider(startIndent = 50)
                         SjSwitchRow(
                             title = "状态悬浮窗",
                             checked = store.enableStatusOverlay,
-                            icon = GkIcons.Layers,
+                            icon = SjIcons.Layers,
                         ) { aliveVm.requestStatusOverlayEnabled(it) }
                         SjDivider(startIndent = 50)
                         // 隐藏后台卡片：字段和 MainActivity 的任务控制本来就有，只是界面上没露出来
                         SjSwitchRow(
                             title = "后台隐藏",
                             checked = store.excludeFromRecents,
-                            icon = GkIcons.FrameInspect,
+                            icon = SjIcons.FrameInspect,
                             subtitle = "隐藏最近任务卡片；建议先加锁后台",
                         ) { on ->
                             SettingsRepository.updateSettings { it.copy(excludeFromRecents = on) }
@@ -160,7 +160,7 @@ fun settingsPage(
                         SjRow(
                             "忽略电池优化",
                             if (batteryUnrestricted) "已忽略" else "去设置",
-                            icon = GkIcons.Bolt,
+                            icon = SjIcons.Bolt,
                             accent = !batteryUnrestricted,
                             chevron = true,
                         ) {
@@ -178,25 +178,25 @@ fun settingsPage(
                         SjRow(
                             "允许自启动",
                             "去设置",
-                            icon = GkIcons.RocketLaunch,
+                            icon = SjIcons.RocketLaunch,
                             chevron = true,
                         ) { pendingAction = PendingAction.Autostart }
                         SjDivider(startIndent = 50)
                         SjRow(
                             "锁定后台（最近任务）",
                             "去设置",
-                            icon = GkIcons.Lock,
+                            icon = SjIcons.Lock,
                             chevron = true,
                         ) { pendingAction = PendingAction.Recents }
                     }
 
                     // ---------------- 其他 ----------------
                     SjGroup("其他") {
-                        SjRow("保活说明", "查看", icon = GkIcons.HelpOutline, chevron = true) {
+                        SjRow("保活说明", "查看", icon = SjIcons.HelpOutline, chevron = true) {
                             aliveVm.setShowKeepAlive(true)
                         }
                         SjDivider(startIndent = 50)
-                        SjRow("关于", "v${META.versionName}", icon = GkIcons.Info, chevron = true) {
+                        SjRow("关于", "v${META.versionName}", icon = SjIcons.Info, chevron = true) {
                             mainVm.navigator.navigate(AboutRoute)
                         }
                     }

@@ -36,7 +36,7 @@ enum class AppPolicy(val value: String, val label: String) {
             when (this) {
                 BOTH -> "词捕引擎和 GKD 引擎同时跑，谁先命中用谁"
                 KEYWORD -> "词捕认字；GKD 引擎不参与"
-                RULE -> "只走订阅 / 一指规则，词捕连扫描都不做"
+                RULE -> "只走 GKD 订阅 / 本地规则，词捕连扫描都不做"
                 OFF -> "这个应用完全不碰"
             }
 
@@ -118,14 +118,108 @@ object AppPolicies {
         return settings.copy(keywordOffApps = keywordOff)
     }
 
+    // ---------------------------------------------------------------- 明鉴引擎（闪净一指）独立通道
+    // 方案一：明鉴与词捕 / GKD 平级，三路各自独立开关。默认全开，名单里的是显式关。
+
+    /**
+     * 明鉴在这个应用上是否参与（三态）：
+     *   ① 显式关名单 → 关；② 显式开名单 → 开；③ 都没有 → 跟随全局默认 [defaultFingerOn]。
+     *
+     * 旧配置 defaultFingerOn=true、fingerOnApps=空，等价于原来的「默认全开、名单里关」，
+     * 行为零变化。
+     */
+    fun fingerOn(settings: SettingsStore, appId: String): Boolean =
+        when {
+            appId in settings.fingerOffApps -> false
+            appId in settings.fingerOnApps -> true
+            else -> settings.defaultFingerOn
+        }
+
+    /** 这个应用有没有显式设置过明鉴（开或关都算，用于「恢复默认」是否出现） */
+    fun isFingerOffExplicit(settings: SettingsStore, appId: String): Boolean =
+        appId in settings.fingerOffApps || appId in settings.fingerOnApps
+
+    /**
+     * 写单个应用的明鉴开关：同时维护开/关两个名单，保证互斥。
+     * 写入后该应用的三态判定必然等于 [fingerOn]，与全局默认无关（显式覆盖）。
+     */
+    fun withFingerOn(
+        settings: SettingsStore,
+        appId: String,
+        fingerOn: Boolean,
+    ): SettingsStore {
+        val off = settings.fingerOffApps.toMutableList()
+        val on = settings.fingerOnApps.toMutableList()
+        off.remove(appId)
+        on.remove(appId)
+        if (fingerOn) on.add(appId) else off.add(appId)
+        return settings.copy(fingerOffApps = off, fingerOnApps = on)
+    }
+
+    /**
+     * 删掉某个应用的明鉴显式设置，回到跟随全局默认。
+     * 供「恢复默认」使用。
+     */
+    fun clearFingerOverride(settings: SettingsStore, appId: String): SettingsStore =
+        settings.copy(
+            fingerOffApps = settings.fingerOffApps - appId,
+            fingerOnApps = settings.fingerOnApps - appId,
+        )
+
+    /** 改明鉴的全局默认档（不影响任何显式名单）。 */
+    fun withDefaultFingerOn(settings: SettingsStore, on: Boolean): SettingsStore =
+        settings.copy(defaultFingerOn = on)
+
+    /**
+     * 按「词捕单路开关」写回四态：保留该应用当前的 GKD 路状态，只翻词捕这一路。
+     * 四态仍是词捕 / GKD 两路的真相源，这里把开关翻译成对应的四态值。
+     */
+    fun withKeywordOn(
+        settings: SettingsStore,
+        blocked: Set<String>,
+        appId: String,
+        keywordOn: Boolean,
+    ): Pair<SettingsStore, Set<String>> {
+        val rulesOn = rulesOn(settings, blocked, appId)
+        val policy =
+            when {
+                keywordOn && rulesOn -> AppPolicy.BOTH
+                keywordOn -> AppPolicy.KEYWORD
+                rulesOn -> AppPolicy.RULE
+                else -> AppPolicy.OFF
+            }
+        return withPolicy(settings, blocked, appId, policy)
+    }
+
+    /**
+     * 按「GKD 单路开关」写回四态：保留该应用当前的词捕路状态，只翻 GKD 这一路。
+     */
+    fun withRulesOn(
+        settings: SettingsStore,
+        blocked: Set<String>,
+        appId: String,
+        rulesOn: Boolean,
+    ): Pair<SettingsStore, Set<String>> {
+        val keywordOn = keywordOn(settings, blocked, appId)
+        val policy =
+            when {
+                keywordOn && rulesOn -> AppPolicy.BOTH
+                keywordOn -> AppPolicy.KEYWORD
+                rulesOn -> AppPolicy.RULE
+                else -> AppPolicy.OFF
+            }
+        return withPolicy(settings, blocked, appId, policy)
+    }
+
     /** 这个应用是不是显式设置过（不是跟随默认） */
     fun isExplicit(settings: SettingsStore, blocked: Set<String>, appId: String): Boolean {
         if (appId in settings.appPolicy) return true
         if (settings.keywordAppMode[appId] == "off") return true
         if (appId in blocked) return true
         if (settings.keywordWhitelistOnly && appId in settings.keywordWhitelist) return true
-        // 只关了词捕、没动四态，也算单独设置过 —— 否则「恢复默认」不出现，用户没法一键还原
+        // 只关了词捕 / 明鉴、没动四态，也算单独设置过 —— 否则「恢复默认」不出现，用户没法一键还原
         if (isChannelExplicit(settings, appId)) return true
+        if (isFingerOffExplicit(settings, appId)) return true
         return false
     }
 
@@ -175,8 +269,10 @@ object AppPolicies {
         return settings.copy(
             appPolicy = policyMap,
             keywordAppMode = modeMap,
-            // 恢复默认连单应用词捕开关一起还原，否则「恢复默认」只还原了一半
+            // 恢复默认连单应用词捕 / 明鉴开关一起还原，否则「恢复默认」只还原了一半
             keywordOffApps = settings.keywordOffApps - appId,
+            fingerOffApps = settings.fingerOffApps - appId,
+            fingerOnApps = settings.fingerOnApps - appId,
         ) to blockSet
     }
 

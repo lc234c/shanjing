@@ -65,6 +65,28 @@ data class SettingsStore(
     val keywordOffApps: List<String> = emptyList(),
 
     /**
+     * 明鉴引擎（闪净一指）的全局默认：默认开。
+     *
+     * 1.8.0 方向二：明鉴与词捕 / GKD 一样在「全局默认」里有一路开关。
+     * true = 没单独设置的应用都跑明鉴（与原「默认全开」行为一致，零迁移）；
+     * false = 默认都不跑，只有 [fingerOnApps] 里的应用显式开。
+     */
+    val defaultFingerOn: Boolean = true,
+
+    /**
+     * 单应用关掉「明鉴引擎」的名单（显式关，覆盖全局默认）。
+     */
+    val fingerOffApps: List<String> = emptyList(),
+
+    /**
+     * 单应用显式开「明鉴引擎」的名单（覆盖全局默认关）。
+     *
+     * 只有 [defaultFingerOn] = false 时才用得上：全局默认关、个别应用要开。
+     * 空集合 = 无显式开。与 [fingerOffApps] 互斥，同一应用只会在其中一个里。
+     */
+    val fingerOnApps: List<String> = emptyList(),
+
+    /**
      * 每个应用的开屏习惯（自学习，纯本地）。键是包名。
      *
      * 引擎用它在"这个应用到底有没有开屏广告、广告来得多晚"上越来越准：
@@ -127,6 +149,10 @@ data class SettingsStore(
     val policyGroupType: Int = AppGroupFlags.User,
     val policyModeFilter: String = "ALL",
     val policyRuleFilter: String = "ALL",
+    val policyFingerFilter: String = "ALL",
+    // 1.8.0b 筛选「引擎」多选组：逗号分隔的 PolicyEngineFilter 枚举名，空串 = 不过滤。
+    // 旧 policyModeFilter / policyFingerFilter 字段保留兼容旧 JSON，UI 已不再读写。
+    val policyEngineFilter: String = "",
     // 规则编写助手上次停留的 Tab，默认节点树；存枚举名避免序号错位。
     val selectorToolTab: String = "TREE",
 ) {

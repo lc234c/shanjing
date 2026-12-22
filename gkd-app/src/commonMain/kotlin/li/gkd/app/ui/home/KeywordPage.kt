@@ -36,10 +36,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import li.gkd.app.settings.KeywordItem
 import li.gkd.app.settings.ScanProfile
-import li.gkd.app.settings.SettingsRepository
+import app.shanjing.keyword.SjKeywordStore
 import li.gkd.app.ui.MainViewModel
-import li.gkd.app.ui.component.GkIcons
-import li.gkd.app.ui.component.GkSwitch
+import app.shanjing.ui.SjIcons
+import app.shanjing.ui.SjSwitch
 import li.gkd.app.ui.navigation.DiagRoute
 
 /** 内置词，与引擎侧 BASE_WORDS 一致，这里只负责展示 */
@@ -51,31 +51,29 @@ private const val MAX_CUSTOM = 6
 @Composable
 fun KeywordPage() {
     val mainVm = MainViewModel.requireCurrent()
-    val store by SettingsRepository.settings.collectAsStateWithLifecycle()
+    val kwData by SjKeywordStore.state.collectAsStateWithLifecycle()
     var draft by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
 
-    val items = store.keywordItems
+    val items = kwData.keywordItems
     val enabledCount = items.count { it.enabled }
 
     fun saveItems(list: List<KeywordItem>) {
-        SettingsRepository.updateSettings {
-            // 顺手清掉旧版那串词：不清的话，升级前的老数据会在下次启动时又冒出来
-            it.copy(keywordItems = list, keywordText = "")
-        }
+        // setItems 会顺手清掉旧版那串词，避免升级前的老数据再冒出来
+        SjKeywordStore.setItems(list)
     }
 
     SjPage(title = "闪净一词", onBack = mainVm.navigator::pop, subtitle = "认字 · 倒计时确认") {
         SjGroup(null) {
             SjSwitchRow(
                 title = "闪净一词",
-                checked = store.keywordEnabled,
-                icon = GkIcons.Key,
+                checked = kwData.keywordEnabled,
+                icon = SjIcons.Key,
                 subtitle =
-                    if (store.keywordEnabled) "已开启 · ${enabledCount + BUILTIN_WORDS.size} 个词生效中"
+                    if (kwData.keywordEnabled) "已开启 · ${enabledCount + BUILTIN_WORDS.size} 个词生效中"
                     else "已关闭 · 不会自动点任何东西",
             ) { on ->
-                SettingsRepository.updateSettings { it.copy(keywordEnabled = on) }
+                SjKeywordStore.setEnabled(on)
             }
         }
 
@@ -84,7 +82,7 @@ fun KeywordPage() {
             SjRow(
                 title = "固定 ${BUILTIN_WORDS.size} 个",
                 subtitle = BUILTIN_WORDS.joinToString(" · "),
-                icon = GkIcons.StackedDocuments,
+                icon = SjIcons.StackedDocuments,
             )
             SjDivider(startIndent = 50)
             SjNote(
@@ -96,7 +94,7 @@ fun KeywordPage() {
         Spacer(Modifier.height(6.dp))
         SjGroup("自定义词") {
             if (items.isEmpty()) {
-                SjRow("还没有自定义词", "点这里添加", icon = GkIcons.Add, chevron = true) {
+                SjRow("还没有自定义词", "点这里添加", icon = SjIcons.Add, chevron = true) {
                     draft = ""
                     showAdd = true
                 }
@@ -115,7 +113,7 @@ fun KeywordPage() {
                 SjRow(
                     title = "添加词",
                     value = if (items.size >= MAX_CUSTOM) "已达上限 $MAX_CUSTOM" else "${items.size} / $MAX_CUSTOM",
-                    icon = GkIcons.Add,
+                    icon = SjIcons.Add,
                     accent = items.size < MAX_CUSTOM,
                     chevron = items.size < MAX_CUSTOM,
                 ) {
@@ -131,7 +129,7 @@ fun KeywordPage() {
 
         Spacer(Modifier.height(6.dp))
         SjGroup("扫描调优") {
-            val current = store.scanProfile
+            val current = kwData.scanProfile
             ScanProfile.options.forEachIndexed { index, opt ->
                 if (index > 0) SjDivider(startIndent = 14)
                 SjChoice(
@@ -139,7 +137,7 @@ fun KeywordPage() {
                     subtitle = opt.subtitle,
                     selected = current == opt.value,
                 ) {
-                    SettingsRepository.updateSettings { it.copy(scanProfile = opt.value) }
+                    SjKeywordStore.setScanProfile(opt.value)
                 }
             }
             SjNote("调的是「开屏后词捕还会看多久」。到了档位最长窗口就彻底停扫、不再记日志，下次打开重新计时。标准档按行业规律设（广告最晚约 6s 加载完、8s 结束）。")
@@ -147,7 +145,7 @@ fun KeywordPage() {
 
         Spacer(Modifier.height(6.dp))
         SjGroup("排查") {
-            SjRow("诊断日志", "看它最近为什么没点", icon = GkIcons.History, chevron = true) {
+            SjRow("诊断日志", "看它最近为什么没点", icon = SjIcons.History, chevron = true) {
                 mainVm.navigator.navigate(DiagRoute)
             }
         }
@@ -237,7 +235,7 @@ private fun WordRow(
                     .clickable { onDelete() }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
         )
-        GkSwitch(
+        SjSwitch(
             checked = item.enabled,
             onCheckedChange = onToggle,
             colors = sjSwitchColors(),

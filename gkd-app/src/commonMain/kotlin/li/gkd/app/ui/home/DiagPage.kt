@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 import li.gkd.app.app.AppInfoRepository
 import li.gkd.app.keyword.DiagEntry
 import li.gkd.app.keyword.SkipDiag
-import li.gkd.app.settings.SettingsRepository
+import app.shanjing.keyword.SjKeywordStore
 import li.gkd.app.ui.MainViewModel
 
 @Composable
@@ -49,7 +49,7 @@ fun DiagPage() {
             ?: appId.substringAfterLast('.')
 
     // 开屏习惯：诊断里顺带显示这个应用被词捕学成了什么样
-    val habits by SettingsRepository.settings.collectAsStateWithLifecycle()
+    val habits by SjKeywordStore.state.collectAsStateWithLifecycle()
 
     var entries by remember { mutableStateOf(SkipDiag.snapshot()) }
     var summary by remember { mutableStateOf(SkipDiag.summary()) }

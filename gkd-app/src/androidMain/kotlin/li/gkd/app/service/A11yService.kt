@@ -111,6 +111,14 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
                     li.gkd.app.keyword.KeywordSkipEngine.noteTouchEnd()
                 else -> li.gkd.app.keyword.KeywordSkipEngine.onA11yEvent(this, event)
             }
+            // 闪净一指：自有运行时，完全脱离 GKD 匹配循环；总开关关闭时内部直接返回。
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                AccessibilityEvent.TYPE_VIEW_CLICKED,
+                -> app.shanjing.finger.SjFingerRuntime.onA11yEvent(this)
+                else -> Unit
+            }
         }
     }
 

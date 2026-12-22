@@ -24,9 +24,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,11 +42,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shanjing.finger.SjFingerRuleGroup
 import kotlinx.coroutines.launch
 import li.gkd.app.sjrule.SjQuality
 import li.gkd.app.sjrule.SjRuleCodec
 import li.gkd.app.sjrule.SjRuleSpec
-import li.gkd.app.sjrule.SjRuleStore
+import app.shanjing.finger.SjFingerStore
 import li.gkd.app.sjrule.advice
 import li.gkd.app.sjrule.explain
 import li.gkd.app.sjrule.quality
@@ -51,7 +56,7 @@ import li.gkd.app.sjrule.shortTitle
 import li.gkd.app.sjrule.startFingerRuleReplace
 import li.gkd.app.ui.MainViewModel
 import li.gkd.app.ui.navigation.SjRuleEditorRoute
-import li.gkd.app.util.ToastUtils
+import app.shanjing.runtime.ShanjingToast
 
 @Composable
 fun SjRuleEditorPage(route: SjRuleEditorRoute) {
@@ -72,7 +77,18 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
     }
     var errors by remember { mutableStateOf<List<String>>(emptyList()) }
     var note by remember { mutableStateOf<String?>(null) }
+    var showGroupPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    // 1.8.0j 应用内指法分组：只列当前指法归属应用下的分组，供「所属分组」选择
+    val fingerData by SjFingerStore.state.collectAsStateWithLifecycle()
+    val appGroups =
+        remember(fingerData.ruleGroups, spec.packageName) {
+            fingerData.ruleGroups.filter { it.packageName == spec.packageName }
+        }
+    val groupNameOf: (String) -> String = { id ->
+        if (id.isEmpty()) "未分组" else appGroups.firstOrNull { it.id == id }?.name ?: "未分组"
+    }
 
     fun update(block: (SjRuleSpec) -> SjRuleSpec) {
         spec = block(spec)
@@ -134,10 +150,10 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                         .clickable {
                             val reason = startFingerRuleReplace(original)
                             if (reason != null) {
-                                ToastUtils.show(reason)
+                                ShanjingToast.show(reason)
                             } else {
                                 mainVm.navigator.pop()
-                                ToastUtils.show("切到目标应用，点小圆钮重新框选按钮")
+                                ShanjingToast.show("切到目标应用，点小圆钮重新框选按钮")
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -171,6 +187,25 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                 onChange = { update { s -> s.copy(activityName = it.trim().ifBlank { null }) } },
             )
             SjNote("Activity 按前缀匹配，内部类、子类也能覆盖到。")
+            // 1.8.0j 所属分组：按应用归类，只列本应用的分组
+            if (spec.packageName.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SjColor.IconBg)
+                        .clickable { showGroupPicker = true }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("所属分组", fontSize = 12.sp, color = SjColor.TextSub)
+                        Text(groupNameOf(spec.groupId), fontSize = 14.sp, color = SjColor.TextMain)
+                    }
+                    Text("更换 ▾", fontSize = 12.sp, color = SjColor.Green, fontWeight = FontWeight.Medium)
+                }
+            }
         }
 
         // ---------------------------------------------------------------- 指纹
@@ -221,6 +256,76 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                 label = "longClickable",
                 value = spec.longClickable,
                 onChange = { update { s -> s.copy(longClickable = it) } },
+            )
+        }
+
+        // ---------------------------------------------------------------- 负向证据
+        Spacer(Modifier.height(10.dp))
+        SjGroup("排除条件（命中这些就不点，用来避开误触）") {
+            SjTextField(
+                label = "排除文字（含此串则不命中）",
+                value = spec.excludeText.orEmpty(),
+                placeholder = "例如：广告",
+                onChange = { update { s -> s.copy(excludeText = it.ifBlank { null }) } },
+            )
+            SjTextField(
+                label = "排除 id（含此串则不命中）",
+                value = spec.excludeId.orEmpty(),
+                placeholder = "例如：close_btn",
+                onChange = { update { s -> s.copy(excludeId = it.trim().ifBlank { null }) } },
+            )
+            SjTextField(
+                label = "排除描述（含此串则不命中）",
+                value = spec.excludeDesc.orEmpty(),
+                placeholder = "例如：关闭广告",
+                onChange = { update { s -> s.copy(excludeDesc = it.ifBlank { null }) } },
+            )
+            SjNote("留空不启用。至少保留一个正向指纹字段，排除条件才有意义。")
+        }
+
+        // ---------------------------------------------------------------- 高级匹配
+        Spacer(Modifier.height(10.dp))
+        SjGroup("高级匹配（可调，不懂就留空）") {
+            SjNumberField(
+                label = "分数门槛",
+                value = spec.minScore?.takeIf { it > 0 },
+                placeholder = "默认",
+                onChange = { update { s -> s.copy(minScore = it?.takeIf { v -> v > 0 }) } },
+            )
+            SjNote(
+                "门槛越高越不容易误点，但也可能漏掉。留空 = 用默认判定（推荐）。"
+            )
+            SjDivider()
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                SjNumberField(
+                    label = "id权重",
+                    value = spec.weightId,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(weightId = it) } },
+                )
+                SjNumberField(
+                    label = "文字权重",
+                    value = spec.weightText,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(weightText = it) } },
+                )
+            }
+            Row(Modifier.padding(horizontal = 12.dp)) {
+                SjNumberField(
+                    label = "类名权重",
+                    value = spec.weightClass,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(weightClass = it) } },
+                )
+                SjNumberField(
+                    label = "描述权重",
+                    value = spec.weightDesc,
+                    modifier = Modifier.weight(1f),
+                    onChange = { update { s -> s.copy(weightDesc = it) } },
+                )
+            }
+            SjNote(
+                "默认：id=4 文字=4 类名=2 描述=3 几何=2。权重只影响多条候选谁优先，一般不用动。"
             )
         }
 
@@ -394,7 +499,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                         return@clickable
                     }
                     scope.launch {
-                        val result = SjRuleStore.upsert(spec, original)
+                        val result = SjFingerStore.upsert(spec, original)
                         if (result.isEmpty()) {
                             mainVm.navigator.pop()
                         } else {
@@ -408,10 +513,56 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
             Text("保存", fontSize = 15.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Medium)
         }
         Spacer(Modifier.height(10.dp))
+
+        // 1.8.0j 所属分组选择弹层：未分组 + 本应用下的全部分组
+        if (showGroupPicker) {
+            AlertDialog(
+                onDismissRequest = { showGroupPicker = false },
+                title = { Text("选择所属分组", fontSize = 16.sp) },
+                text = {
+                    LazyColumn(Modifier.height(280.dp)) {
+                        item {
+                            GroupPickItem(
+                                text = "未分组",
+                                selected = spec.groupId.isEmpty(),
+                            ) {
+                                update { s -> s.copy(groupId = "") }
+                                showGroupPicker = false
+                            }
+                        }
+                        items(appGroups.size) { i ->
+                            val g = appGroups[i]
+                            GroupPickItem(
+                                text = g.name + if (g.enabled) "" else "（已关闭）",
+                                selected = spec.groupId == g.id,
+                            ) {
+                                update { s -> s.copy(groupId = g.id) }
+                                showGroupPicker = false
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showGroupPicker = false }) { Text("关闭") } },
+            )
+        }
     }
 }
 
 // ---------------------------------------------------------------------------- 小组件
+
+@Composable
+private fun GroupPickItem(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, fontSize = 14.sp, color = SjColor.TextMain, modifier = Modifier.weight(1f))
+        if (selected) Text("✓", fontSize = 15.sp, color = SjColor.Green)
+    }
+}
 
 @Composable
 private fun SjTextField(
