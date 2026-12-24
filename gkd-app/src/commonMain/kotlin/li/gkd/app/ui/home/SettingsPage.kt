@@ -57,9 +57,11 @@ import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.ui.MainViewModel
 import li.gkd.app.ui.component.GkAlertDialog
 import app.shanjing.ui.SjIcons
+import app.shanjing.vision.SjVisionStore
 import li.gkd.app.ui.navigation.AboutRoute
 import li.gkd.app.ui.navigation.NotificationTextRoute
 import li.gkd.app.ui.navigation.PrivilegeServiceRoute
+import li.gkd.app.ui.navigation.SjPrivilegeRoute
 import li.gkd.app.ui.platform.LocalUiHost
 import li.gkd.app.ui.platform.ignoresBatteryOptimizations
 import li.gkd.app.ui.platform.openAppDetails
@@ -78,6 +80,7 @@ fun settingsPage(
     val aliveVm = viewModel { KeepAliveViewModel() }
     val scope = rememberCoroutineScope()
     val store by SettingsRepository.settings.collectAsStateWithLifecycle()
+    val visionCfg by SjVisionStore.state.collectAsStateWithLifecycle()
     val platform = dashboardPlatformState()
     val batteryUnrestricted = ignoresBatteryOptimizations() == true
     val showKeepAlive by aliveVm.showKeepAlive.collectAsStateWithLifecycle()
@@ -188,6 +191,29 @@ fun settingsPage(
                             icon = SjIcons.Lock,
                             chevron = true,
                         ) { pendingAction = PendingAction.Recents }
+                    }
+
+                    // ---------------- 视觉识别与特权通道（1.8.2a，默认全关） ----------------
+                    SjGroup("视觉识别") {
+                        SjSwitchRow(
+                            title = "视觉识别",
+                            checked = visionCfg.visionEnabled,
+                            icon = SjIcons.FrameInspect,
+                            subtitle = "默认关；开启后也只在节点树未命中且指法启用像素证据时抓帧",
+                        ) { on ->
+                            SjVisionStore.update { it.copy(visionEnabled = on) }
+                        }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            "截图通道与常驻 shell",
+                            visionCfg.channelName,
+                            icon = SjIcons.Layers,
+                            chevron = true,
+                        ) {
+                            mainVm.navigator.navigate(SjPrivilegeRoute)
+                        }
+                        SjDivider(startIndent = 50)
+                        SjNote("像素证据、视觉识别、特权通道均默认关闭，需主动授权；整屏截图仅内存处理，不落盘不上传。")
                     }
 
                     // ---------------- 其他 ----------------

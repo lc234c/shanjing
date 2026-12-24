@@ -87,6 +87,9 @@ data object BlockA11ySetupRoute : AppRoute {
 /** 1.8.0s 手势连点：独立纯坐标回放模块，不并入三路识别统计 */
 @Serializable data object SjGestureListRoute : AppRoute
 
+/** 1.8.2a 视觉识别与特权通道设置 */
+@Serializable data object SjPrivilegeRoute : AppRoute
+
 /**
  * 任务组编辑器。payload 为空=新建，否则是组的 JSON（含若干步骤规则）。
  * 用 @Serializable class 带一个可空字符串参数，避免把整段 JSON 塞进路由 key。

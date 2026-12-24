@@ -99,6 +99,9 @@ kotlin {
             api(libs.compose.activity)
             api(libs.rikka.shizuku.api)
             api(libs.rikka.shizuku.provider)
+            // 闪净自有视觉识别 M2：Paddle-Lite v2.13-rc（Apache-2.0）本地 Java 绑定，
+            // 只用于加载用户主动导入的 .nb OCR 模型，不引入隐藏 API / hook
+            api(files("libs/PaddlePredictor.jar"))
             api(libs.lsposed.hiddenapibypass)
             api(libs.google.accompanist.drawablepainter)
             api(libs.androidx.splashscreen)

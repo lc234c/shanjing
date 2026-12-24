@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
-import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -20,7 +19,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import li.gkd.app.appScope
 import li.gkd.app.logging.LogUtils
 import li.gkd.app.matching.AndroidAutomationSession
@@ -40,7 +38,6 @@ import li.gkd.app.resources.*
 import li.gkd.app.settings.AutomatorMode
 import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.store.AppStore.updateEnableAutomator
-import li.gkd.app.util.AndroidTarget
 import li.gkd.app.util.ToastUtils
 import li.gkd.app.util.componentName
 
@@ -57,38 +54,11 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
     override val windowInfos: List<AccessibilityWindowInfo>
         get() = windows
 
-    override suspend fun screenshot(): Bitmap? = suspendCancellableCoroutine { cont ->
-        if (AndroidTarget.R) {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                application.mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onFailure(errorCode: Int) {
-                        if (cont.isActive) {
-                            cont.resume(null)
-                        }
-                    }
-
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            if (cont.isActive) {
-                                cont.resume(
-                                    Bitmap.wrapHardwareBuffer(
-                                        screenshot.hardwareBuffer,
-                                        screenshot.colorSpace,
-                                    ),
-                                )
-                            }
-                        } finally {
-                            screenshot.hardwareBuffer.close()
-                        }
-                    }
-                },
-            )
-        } else {
-            cont.resume(null)
-        }
-    }
+    // 1.8.2a M0：统一走闪净自有帧提供器，返回可读 ARGB_8888 软位图，
+    // 失败回退上一帧；硬件位图 copy 后立即 recycle 并关闭 hardwareBuffer，
+    // 避免读像素抛 IllegalStateException 或 use-after-close。
+    override suspend fun screenshot(): Bitmap? =
+        app.shanjing.vision.SjFrameProvider.captureA11y(this)
 
     override val matchHost by lazy { AndroidMatchHost(this) }
     override val subscribedEventTypes: Int?
@@ -265,6 +235,7 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
     }
 
     override fun onDestroy() {
+        app.shanjing.vision.SjFrameProvider.clear()
         app.shanjing.gesture.SjGestureOverlayController.hide()
         lifecycleHooks.dispatchDestroyed()
         super.onDestroy()

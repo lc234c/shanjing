@@ -21,6 +21,10 @@
 -keep class li.gkd.app.sjrule.** { *; }
 -keepclassmembers class li.gkd.app.sjrule.** { *; }
 
+# 1.8.2b M2：Paddle-Lite Java 绑定被 JNI 按类名反射查找，禁止混淆
+-keep class com.baidu.paddle.lite.** { *; }
+-keepnames class com.baidu.paddle.lite.** { *; }
+
 # 崩溃日志里保留类名，便于排查
 -keepnames class li.gkd.app.priv.** { *; }
 -keepnames class li.gkd.app.keyword.** { *; }
