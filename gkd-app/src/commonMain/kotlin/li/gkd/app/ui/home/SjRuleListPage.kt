@@ -81,7 +81,8 @@ fun SjRuleListPage() {
     val entries = fingerData.rules
     val groups = fingerData.groups
     // 生效中 = 开启的单条规则 + 开启且有步骤的任务组（两者都算，避免「组开着却显示 0」的矛盾）
-    val activeRuleCount = entries.count { it.status }
+    // 与运行时同一口径：SjFingerStore.rules() 已剔除关闭分组里的指法
+    val activeRuleCount = SjFingerStore.rules().count { it.status }
     val activeGroupCount = groups.count { it.enabled && it.steps.isNotEmpty() }
     val fingerByApp = remember(entries) { entries.groupingBy { it.packageName }.eachCount() }
     // 任务组按关联应用聚合：只有任务组、没有单条规则的应用（如小米商城）也要进应用列表，
@@ -204,24 +205,25 @@ fun SjRuleListPage() {
         Spacer(Modifier.height(6.dp))
         SjGroup("导入导出") {
             SjRow(
-                title = "导入指法",
+                title = "导入指法 / 快照",
                 value = "粘贴 JSON 导入",
                 icon = SjIcons.ContentCopy,
                 chevron = true,
-                subtitle = "粘贴明鉴指法 JSON（数组或单条）存到本地",
+                subtitle = "兼容指法数组与完整快照（含任务组、分组、应用门槛）",
             ) { showImport = true }
             SjDivider(startIndent = 50)
             SjRow(
                 title = "导出全部",
-                value = if (entries.isEmpty()) "暂无可导出" else "${entries.size} 条",
+                value = if (entries.isEmpty() && fingerData.groups.isEmpty()) "暂无可导出"
+                    else "指法 ${entries.size} · 组 ${fingerData.groups.size}",
                 icon = SjIcons.Share,
-                chevron = entries.isNotEmpty(),
+                chevron = entries.isNotEmpty() || fingerData.groups.isNotEmpty(),
             ) {
-                if (entries.isNotEmpty()) {
+                if (entries.isNotEmpty() || fingerData.groups.isNotEmpty()) {
                     clipboard.setText(
-                        AnnotatedString(SjFingerStore.exportJson(entries))
+                        AnnotatedString(SjFingerStore.exportSnapshotJson())
                     )
-                    message = "已复制 ${entries.size} 条指法到剪贴板"
+                    message = "已复制完整快照（指法 ${entries.size} · 任务组 ${fingerData.groups.size}）到剪贴板"
                 }
             }
         }
@@ -251,7 +253,7 @@ fun SjRuleListPage() {
             text = {
                 Column {
                     Text(
-                        "粘贴明鉴指法 JSON（数组或单条），导入后存到本地。",
+                        "粘贴明鉴指法 JSON 或完整快照（含任务组、分组、应用门槛），导入后合并到本地。",
                         fontSize = 12.sp,
                         color = SjColor.TextSub,
                     )
@@ -273,15 +275,14 @@ fun SjRuleListPage() {
                         if (text.isEmpty()) {
                             message = "内容是空的"
                         } else {
-                            val parse = SjFingerStore.parseJson(text)
-                            val specs = parse.getOrNull()
-                            if (specs == null) {
-                                message = "解析失败：${parse.exceptionOrNull()?.message ?: "格式不对"}"
+                            val result = SjFingerStore.importSnapshot(text)
+                            val count = result.getOrNull()
+                            if (count == null) {
+                                message = "解析失败：${result.exceptionOrNull()?.message ?: "格式不对"}"
                             } else {
                                 showImport = false
                                 importText = ""
-                                val count = SjFingerStore.import(specs)
-                                message = if (count > 0) "已导入 $count 条" else "没有可导入的有效指法"
+                                message = if (count > 0) "已导入 $count 条（指法 + 任务组）" else "没有可导入的有效内容"
                             }
                         }
                     }
@@ -322,7 +323,7 @@ private fun SjAppRowView(
             )
             Text(
                 buildString {
-                    if (row.fingerCount > 0) append("一指 ${row.fingerCount} 条")
+                    if (row.fingerCount > 0) append("指法 ${row.fingerCount} 条")
                     if (row.groupCount > 0) {
                         if (isNotEmpty()) append(" · ")
                         append("任务组 ${row.groupCount}")

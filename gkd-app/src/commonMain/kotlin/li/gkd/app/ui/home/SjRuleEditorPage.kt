@@ -87,7 +87,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
             fingerData.ruleGroups.filter { it.packageName == spec.packageName }
         }
     val groupNameOf: (String) -> String = { id ->
-        if (id.isEmpty()) "未分组" else appGroups.firstOrNull { it.id == id }?.name ?: "未分组"
+        if (id.isEmpty()) "不分组（平铺）" else appGroups.firstOrNull { it.id == id }?.name ?: "不分组（平铺）"
     }
 
     fun update(block: (SjRuleSpec) -> SjRuleSpec) {
@@ -95,7 +95,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
     }
 
 
-    SjPage(title = if (original == null) "新建一指" else "编辑一指", onBack = mainVm.navigator::pop) {
+    SjPage(title = if (original == null) "新建指法" else "编辑指法", onBack = mainVm.navigator::pop) {
         SjGroup("识别强度") {
             val quality = spec.quality
             Row(
@@ -186,7 +186,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                 placeholder = "com.example.app.SplashActivity",
                 onChange = { update { s -> s.copy(activityName = it.trim().ifBlank { null }) } },
             )
-            SjNote("Activity 按前缀匹配，内部类、子类也能覆盖到。")
+            SjNote("填了就只在这个 Activity 生效，按完整类名精确匹配；留空则整个应用都参与。")
             // 1.8.0j 所属分组：按应用归类，只列本应用的分组
             if (spec.packageName.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
@@ -457,14 +457,14 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
         Spacer(Modifier.height(10.dp))
         SjGroup(null) {
             SjTextField(
-                label = "备注（会显示在一指列表里）",
+                label = "备注（会显示在指法列表里）",
                 value = spec.remark.orEmpty(),
                 placeholder = "例如：开屏 5 秒跳过",
                 onChange = { update { s -> s.copy(remark = it.ifBlank { null }) } },
             )
             SjDivider()
             SjSwitchRow(
-                title = "启用这一指",
+                title = "启用这条指法",
                 checked = spec.status,
                 onText = "启用",
                 offText = "停用",
@@ -514,7 +514,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
         }
         Spacer(Modifier.height(10.dp))
 
-        // 1.8.0j 所属分组选择弹层：未分组 + 本应用下的全部分组
+        // 1.8.0j 所属分组选择弹层：不分组（平铺）+ 本应用下的全部分组
         if (showGroupPicker) {
             AlertDialog(
                 onDismissRequest = { showGroupPicker = false },
@@ -523,7 +523,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                     LazyColumn(Modifier.height(280.dp)) {
                         item {
                             GroupPickItem(
-                                text = "未分组",
+                                text = "不分组（平铺显示）",
                                 selected = spec.groupId.isEmpty(),
                             ) {
                                 update { s -> s.copy(groupId = "") }

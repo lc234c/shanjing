@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import li.gkd.app.app.AppInfoRepository
 import li.gkd.app.model.AppInfo
 import li.gkd.app.sjrule.SjRuleSpec
+import li.gkd.app.sjrule.SjStrength
 import li.gkd.app.sjrule.startFingerRuleCapture
 import li.gkd.app.subscription.SubscriptionJson
 import li.gkd.app.ui.MainViewModel
@@ -328,6 +329,12 @@ private fun StepBlock(
     onRemove: () -> Unit,
 ) {
     val title = step.remark?.takeIf { it.isNotBlank() } ?: step.summary()
+    val strengthHint =
+        when (step.fingerprintStrength) {
+            SjStrength.WEAK -> "弱指纹 · 建议补 id 或精确文字"
+            SjStrength.NONE -> "仅坐标"
+            else -> null
+        }
     Column(
         Modifier
             .fillMaxWidth()
@@ -354,8 +361,15 @@ private fun StepBlock(
                 fontSize = 13.sp,
                 color = SjColor.TextMain,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (strengthHint != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(strengthHint, fontSize = 10.sp, color = SjColor.Warn, maxLines = 1)
+            }
+            Spacer(Modifier.width(6.dp))
             Text(if (expanded) "收起" else "展开", fontSize = 11.sp, color = SjColor.Foot)
         }
         if (expanded) {
@@ -414,7 +428,11 @@ private fun StepBlock(
                 Text("✕ 删除", fontSize = 11.5.sp, color = SjColor.Warn,
                     modifier = Modifier.clickable { onRemove() })
             }
-            SjNote("包名默认同组（$defaultPackage）；几何字段由抓取自动带入，手填步骤可不填几何。")
+            SjNote(
+                "包名默认同组（$defaultPackage）；几何字段由抓取自动带入，手填步骤可不填几何。" +
+                    (strengthHint?.let { "\n$it：应用发版后容易误匹配或找不到按钮，建议重抓时补 id 或精确文字。" }
+                        ?: ""),
+            )
         }
     }
 }

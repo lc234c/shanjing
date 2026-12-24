@@ -44,8 +44,11 @@ import li.gkd.app.crash.CrashRestartGuard
 import li.gkd.app.crash.FileCrashStorage
 import li.gkd.app.data.AndroidLogMetadata
 import li.gkd.app.data.appinfo.PackageAppCatalog
+import app.shanjing.finger.SjGroupRunLog
 import li.gkd.app.keyword.AndroidDiagStore
 import li.gkd.app.keyword.SkipDiag
+import li.gkd.app.sjrule.AndroidSjLogStore
+import li.gkd.app.sjrule.SjMatchLog
 import li.gkd.app.logging.LogUtils
 import li.gkd.app.matching.input.initMatchingRuleObservers
 import li.gkd.app.matching.input.initScreenEvents
@@ -240,6 +243,8 @@ open class App : Application() {
         Db.initialize(this, AndroidStorage.storage.database.absolutePath)
         AppInfoRepository.initialize()
         SkipDiag.attach(AndroidDiagStore(this))
+        SjMatchLog.attach(AndroidSjLogStore(this, "match"))
+        SjGroupRunLog.attach(AndroidSjLogStore(this, "group"))
         LogUtils.i()
         initializeRuntimeComponents()
     }

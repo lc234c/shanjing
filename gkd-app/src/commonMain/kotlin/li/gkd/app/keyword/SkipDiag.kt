@@ -26,6 +26,9 @@ data class DiagEntry(
     val mode: String? = null,
     /** 补充说明 */
     val detail: String? = null,
+    /** 点击落点（屏幕像素），供「点错了」反馈拉黑；-1 表示无坐标 */
+    val x: Int = -1,
+    val y: Int = -1,
 )
 
 /**
@@ -99,6 +102,8 @@ object SkipDiag {
         word: String? = null,
         mode: String? = null,
         detail: String? = null,
+        x: Int = -1,
+        y: Int = -1,
     ) {
         val key = "$appId|$stage"
         if (key == lastKey && now - lastAt < DEDUP_MS) return
@@ -115,6 +120,8 @@ object SkipDiag {
                     word = word,
                     mode = mode,
                     detail = detail,
+                    x = x,
+                    y = y,
                 )
             )
         }
@@ -150,7 +157,7 @@ object SkipDiag {
                     missed = vetoed + notCovered,
                     // countdown/verify/retry/blocked 是同一次扫描派生出的附加记录，
                     // 不计入"扫描次数"，否则一次命中会被算成两三次。
-                    attempts = entries.count { it.stage !in setOf("countdown", "verify", "retry", "blocked") },
+                    attempts = entries.count { it.stage !in setOf("countdown", "verify", "retry", "blocked", "wrong-spot") },
                     lastTime = entries.last().time,
                     lastStage = entries.last().stage,
                     vetoed = vetoed,
@@ -183,8 +190,11 @@ object SkipDiag {
      */
     private fun encode(entries: List<DiagEntry>): String =
         entries.joinToString("\n") { e ->
-            listOf(e.time, e.appId, e.activityId.orEmpty(), e.stage, e.word.orEmpty(), e.mode.orEmpty(), e.detail.orEmpty())
-                .joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+            listOf(
+                e.time, e.appId, e.activityId.orEmpty(), e.stage,
+                e.word.orEmpty(), e.mode.orEmpty(), e.detail.orEmpty(),
+                e.x.toString(), e.y.toString(),
+            ).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
         }
 
     private fun decode(text: String): List<DiagEntry> =
@@ -203,6 +213,8 @@ object SkipDiag {
                     word = p.getOrNull(4)?.takeIf { it.isNotEmpty() },
                     mode = p.getOrNull(5)?.takeIf { it.isNotEmpty() },
                     detail = p.getOrNull(6)?.takeIf { it.isNotEmpty() },
+                    x = p.getOrNull(7)?.toIntOrNull() ?: -1,
+                    y = p.getOrNull(8)?.toIntOrNull() ?: -1,
                 )
             }
             .toList()

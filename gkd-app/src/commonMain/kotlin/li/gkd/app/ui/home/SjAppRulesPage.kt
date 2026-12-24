@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,14 +56,15 @@ import li.gkd.app.rule.RuleSetting
 import li.gkd.app.rule.RuleSwitchTarget
 import li.gkd.app.rule.ruleGroupState
 import li.gkd.app.settings.AppPolicies
-import li.gkd.app.settings.AppPolicy
 import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.sjrule.SjQuality
 import li.gkd.app.sjrule.SjRuleCodec
 import li.gkd.app.sjrule.SjRuleSpec
+import li.gkd.app.sjrule.startFingerRulePicker
 import app.shanjing.finger.SjFingerGroup
 import app.shanjing.finger.SjFingerRuleGroup
 import app.shanjing.finger.SjFingerStore
+import app.shanjing.runtime.ShanjingToast
 import li.gkd.app.sjrule.quality
 import li.gkd.app.state.Loadable
 import li.gkd.app.subscription.SubscriptionJson
@@ -155,14 +157,17 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
             val ids = appRuleGroups.map { it.id }.toSet()
             entries.filter { it.groupId.isEmpty() || it.groupId !in ids }
         }
-    // 折叠状态：groupId -> 是否展开；未分组用特殊 key
+    // 折叠状态：groupId -> 是否展开（不归属分组的指法直接平铺，不参与折叠）
     var expandedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteGroup by remember { mutableStateOf<SjFingerRuleGroup?>(null) }
     val name = catalog[appId]?.name?.takeIf { it.isNotBlank() }
         ?: appId
     val hitsCount = hits[appId] ?: 0
 
-    val policy = AppPolicies.of(store, blockedApps, appId)
+    // 与「应用策略」弹层同一套三路口径：关掉哪一路，只影响那一路的规则
+    val keywordAllowed = AppPolicies.keywordChannelOn(store, blockedApps, appId)
+    val rulesAllowed = AppPolicies.rulesOn(store, blockedApps, appId)
+    val fingerAllowed = AppPolicies.fingerOn(store, appId)
 
     val subRows =
         remember(snap, summary, configIndex, appId) {
@@ -187,6 +192,102 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     var pendingDelete by remember { mutableStateOf<SjRuleSpec?>(null) }
     var pendingDeleteAll by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+
+    // 1.8.0q 多选：按勾选先后记录顺序，用于编任务组或批量移入指法分组；仅内存态
+    var selecting by remember { mutableStateOf(false) }
+    var selectedOrder by remember { mutableStateOf<List<SjRuleSpec>>(emptyList()) }
+    var pendingMoveGroupId by remember { mutableStateOf<String?>(null) }
+    var showBuildGroup by remember { mutableStateOf(false) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+    var groupNameInput by remember { mutableStateOf("") }
+    var disableSource by remember { mutableStateOf(true) }
+    var buildErrors by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun exitSelecting() {
+        selecting = false
+        selectedOrder = emptyList()
+        pendingMoveGroupId = null
+    }
+
+    fun startSelecting(targetGroupId: String? = null) {
+        selecting = true
+        selectedOrder = emptyList()
+        pendingMoveGroupId = targetGroupId
+    }
+
+    fun pickFingerRule() {
+        val reason = startFingerRulePicker()
+        if (reason != null) ShanjingToast.show(reason)
+    }
+
+    fun applyMove(groupId: String) {
+        val chosen = selectedOrder
+        if (chosen.isEmpty()) return
+        SjFingerStore.moveRulesToGroup(chosen, groupId)
+        showMoveDialog = false
+        exitSelecting()
+        val targetName = appRuleGroups.firstOrNull { it.id == groupId }?.name
+        message =
+            if (groupId.isEmpty()) {
+                "已把 ${chosen.size} 条指法移出分组，平铺显示（匹配行为不变）"
+            } else {
+                "已把 ${chosen.size} 条指法移入「${targetName ?: "指法分组"}」（只是归类，匹配行为不变）"
+            }
+    }
+
+    fun toggleSelected(entry: SjRuleSpec) {
+        val exists = selectedOrder.any { sameFingerSpec(it, entry) }
+        selectedOrder =
+            if (exists) selectedOrder.filterNot { sameFingerSpec(it, entry) }
+            else selectedOrder + entry
+    }
+
+    fun moveSelected(index: Int, delta: Int) {
+        val target = index + delta
+        if (target !in selectedOrder.indices) return
+        val list = selectedOrder.toMutableList()
+        val item = list.removeAt(index)
+        list.add(target, item)
+        selectedOrder = list
+    }
+
+    fun openBuildDialog() {
+        buildErrors = emptyList()
+        disableSource = true
+        groupNameInput = "$name · 任务组 ${appGroups.size + 1}"
+        showBuildGroup = true
+    }
+
+    fun buildGroup(goEdit: Boolean) {
+        val ordered = selectedOrder
+        if (ordered.size < 2) {
+            buildErrors = listOf("至少勾选 2 条指法才能编成任务组")
+            return
+        }
+        val group =
+            SjFingerGroup(
+                name = groupNameInput.trim().ifBlank { "$name · 任务组 ${appGroups.size + 1}" },
+                packageName = appId,
+                steps = ordered,
+            )
+        val errors = SjFingerStore.createGroupFromRules(group, disableSource, ordered)
+        if (errors.isNotEmpty()) {
+            buildErrors = errors
+            return
+        }
+        showBuildGroup = false
+        exitSelecting()
+        message =
+            "已编成任务组「${group.name}」（${ordered.size} 步）" +
+                (if (disableSource) "，原指法已停用" else "") +
+                "；可在下方「关联任务组」微调触发与延迟"
+        if (goEdit) {
+            val created = SjFingerStore.groups().firstOrNull { it.name == group.name && it.packageName == appId }
+            if (created != null) {
+                mainVm.navigator.navigate(SjGroupEditorRoute(encodeAppGroup(created)))
+            }
+        }
+    }
 
     fun toggleSub(row: SubGroupRow, on: Boolean) {
         scope.launch {
@@ -215,20 +316,28 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     }
 
     SjPage(
-        title = if (isSubs) "订阅规则" else "本地规则",
+        title = name,
         onBack = mainVm.navigator::pop,
         subtitle =
             buildString {
-                append(name)
                 if (isSubs) {
-                    if (subRows.isNotEmpty()) append(" · 订阅 ${subRows.size} 组")
+                    if (subRows.isNotEmpty()) append("订阅 ${subRows.size} 组")
                 } else {
-                    if (entries.isNotEmpty()) append(" · 指法 ${entries.size} 条")
-                    if (appRuleGroups.isNotEmpty()) append(" · 分组 ${appRuleGroups.size}")
-                    if (appGroups.isNotEmpty()) append(" · 任务组 ${appGroups.size}")
+                    if (entries.isNotEmpty()) append("指法 ${entries.size} 条")
+                    if (appRuleGroups.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("分组 ${appRuleGroups.size}")
+                    }
+                    if (appGroups.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("任务组 ${appGroups.size}")
+                    }
                 }
-                if (hitsCount > 0) append(" · 已跳过 $hitsCount 次")
-            },
+                if (hitsCount > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("已跳过 $hitsCount 次")
+                }
+            }.takeIf { it.isNotEmpty() },
         scrollable = false,
     ) {
         LazyColumn(
@@ -236,9 +345,16 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
             contentPadding = PaddingValues(bottom = 40.dp),
         ) {
             item("mode") {
-                // 只读状态 + 跳转：模式只在应用策略页编辑，这里不再弹第二套四选。
-                // 订阅页只显示订阅组，规则数也只算订阅的，不把本地的一指/自定义混进来。
-                ModeStrip(policy = policy, ruleTotal = if (isSubs) subRuleCount else ruleTotal) {
+                // 只读状态 + 跳转：三路开关只在应用策略页编辑，这里不再弹第二套选择器。
+                // 订阅页只看订阅组，本地页只看指法与任务组，提示语按各自对应的那一路写实。
+                ModeStrip(
+                    isSubs = isSubs,
+                    subRuleCount = subRuleCount,
+                    fingerCount = entries.size,
+                    keywordAllowed = keywordAllowed,
+                    rulesAllowed = rulesAllowed,
+                    fingerAllowed = fingerAllowed,
+                ) {
                     mainVm.navigator.navigate(li.gkd.app.ui.navigation.PolicyRoute)
                 }
             }
@@ -272,21 +388,63 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
             }
 
             if (!isSubs) {
-            item("lx-title") { SjSectionTitle("指法 · ${entries.size}", top = 16) }
+            item("lx-title") {
+                SjSectionTitle(
+                    if (selecting) "选择指法 · 已选 ${selectedOrder.size}" else "指法 · ${entries.size}",
+                    top = 16,
+                )
+            }
+            if (selecting) {
+                item("lx-select-bar") {
+                    SjGroup(null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (pendingMoveGroupId != null) {
+                                    "为分组「${appRuleGroups.firstOrNull { it.id == pendingMoveGroupId }?.name ?: "指法分组"}」勾选指法"
+                                } else {
+                                    "勾选后可编成任务组，或移入指法分组"
+                                },
+                                fontSize = 11.5.sp,
+                                color = SjColor.Foot,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "全选",
+                                fontSize = 12.sp,
+                                color = SjColor.Green,
+                                modifier = Modifier.clickable { selectedOrder = entries.toList() }
+                                    .padding(horizontal = 6.dp),
+                            )
+                            Text(
+                                "取消",
+                                fontSize = 12.sp,
+                                color = SjColor.Foot,
+                                modifier = Modifier.clickable { exitSelecting() }
+                                    .padding(horizontal = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
             item("lx-list") {
                 SjGroup(null) {
                     if (entries.isEmpty() && appRuleGroups.isEmpty()) {
-                        SjNote("这个应用还没有指法。回首页点「指一下」就能补一条，或用下方「＋ 新建分组」归类管理。")
+                        SjNote("这个应用还没有指法。点下方「＋ 新建指法」切到目标应用指一下屏幕就能补一条，也可用「＋ 新建指法分组」归类管理。")
                     } else {
                         // 1.8.0j 应用内分组：每个分组一个折叠块，展开后列组内指法
+                        // 1.8.0q 多选态下强制展开，避免组内指法看不到
                         appRuleGroups.forEachIndexed { gi, g ->
                             if (gi > 0) SjDivider(startIndent = 12)
                             val groupEntries = entries.filter { it.groupId == g.id }
-                            val expanded = g.id in expandedGroups
+                            val expanded = selecting || g.id in expandedGroups
                             RuleGroupHeaderRow(
                                 group = g,
                                 count = groupEntries.size,
                                 expanded = expanded,
+                                selecting = selecting,
                                 onToggleExpand = {
                                     expandedGroups =
                                         if (expanded) expandedGroups - g.id else expandedGroups + g.id
@@ -301,11 +459,21 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
                             )
                             if (expanded) {
                                 if (groupEntries.isEmpty()) {
-                                    SjNote("这个分组还没有指法。编辑指法时把「所属分组」选到它即可归入。", warn = false)
+                                    SjRow(
+                                        title = "＋ 勾选指法移入本组",
+                                        subtitle = "从本应用的指法中勾选后一次移入",
+                                        icon = SjIcons.Add,
+                                        accent = true,
+                                        chevron = true,
+                                    ) { startSelecting(g.id) }
                                 } else {
                                     groupEntries.forEach { entry ->
                                         DetailRuleRow(
                                             spec = entry,
+                                            selecting = selecting,
+                                            selectedIndex =
+                                                selectedOrder.indexOfFirst { sameFingerSpec(it, entry) },
+                                            onToggleSelect = { toggleSelected(entry) },
                                             onEdit = {
                                                 mainVm.navigator.navigate(
                                                     SjRuleEditorRoute(SjRuleCodec.encode(entry))
@@ -316,42 +484,98 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
                                 }
                             }
                         }
-                        // 未分组指法：单独一个折叠块
+                        // 1.8.0q：不归属分组的指法直接平铺，不再多一层折叠头
                         if (ungroupedEntries.isNotEmpty()) {
                             if (appRuleGroups.isNotEmpty()) SjDivider(startIndent = 12)
-                            val ungroupedExpanded = UNGROUPED_KEY in expandedGroups
-                            UngroupedHeaderRow(
-                                count = ungroupedEntries.size,
-                                expanded = ungroupedExpanded,
-                                onToggleExpand = {
-                                    expandedGroups =
-                                        if (ungroupedExpanded) expandedGroups - UNGROUPED_KEY
-                                        else expandedGroups + UNGROUPED_KEY
-                                },
-                            )
-                            if (ungroupedExpanded) {
-                                ungroupedEntries.forEach { entry ->
-                                    DetailRuleRow(
-                                        spec = entry,
-                                        onEdit = {
-                                            mainVm.navigator.navigate(
-                                                SjRuleEditorRoute(SjRuleCodec.encode(entry))
-                                            )
-                                        },
-                                    ) { pendingDelete = entry }
-                                }
+                            ungroupedEntries.forEach { entry ->
+                                DetailRuleRow(
+                                    spec = entry,
+                                    selecting = selecting,
+                                    selectedIndex =
+                                        selectedOrder.indexOfFirst { sameFingerSpec(it, entry) },
+                                    onToggleSelect = { toggleSelected(entry) },
+                                    onEdit = {
+                                        mainVm.navigator.navigate(
+                                            SjRuleEditorRoute(SjRuleCodec.encode(entry))
+                                        )
+                                    },
+                                ) { pendingDelete = entry }
                             }
                         }
                     }
-                    // 新建分组入口：始终在指法区底部
+                    // 1.8.0q 多选入口 / 多选态确认条：编成任务组 或 移入指法分组
                     SjDivider(startIndent = 50)
-                    SjRow(
-                        title = "＋ 新建指法分组",
-                        icon = SjIcons.Add,
-                        accent = true,
-                        chevron = true,
-                    ) {
-                        mainVm.navigator.navigate(SjRuleGroupEditorRoute("", appId))
+                    if (selecting) {
+                        val targetGroup = appRuleGroups.firstOrNull { it.id == pendingMoveGroupId }
+                        val canMove =
+                            selectedOrder.isNotEmpty() &&
+                                (pendingMoveGroupId != null || appRuleGroups.isNotEmpty())
+                        SjRow(
+                            title =
+                                if (targetGroup != null) "移入「${targetGroup.name}」（${selectedOrder.size}）"
+                                else "移入指法分组（${selectedOrder.size}）",
+                            subtitle =
+                                when {
+                                    selectedOrder.isEmpty() -> "至少勾选 1 条指法"
+                                    pendingMoveGroupId == null && appRuleGroups.isEmpty() ->
+                                        "还没有指法分组，取消多选后先点「＋ 新建指法分组」"
+                                    else -> "只是归类，不改变指法的匹配行为"
+                                },
+                            icon = SjIcons.Add,
+                            accent = canMove,
+                            chevron = canMove,
+                        ) {
+                            if (canMove) {
+                                val target = pendingMoveGroupId
+                                if (target != null) applyMove(target) else showMoveDialog = true
+                            }
+                        }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            title = "编成任务组（${selectedOrder.size}）",
+                            subtitle =
+                                if (selectedOrder.size < 2) "至少勾选 2 条指法才能编成任务组"
+                                else "按勾选顺序串成任务组，确认时可再调序",
+                            icon = SjIcons.Add,
+                            accent = selectedOrder.size >= 2,
+                            chevron = selectedOrder.size >= 2,
+                        ) {
+                            if (selectedOrder.size >= 2) openBuildDialog()
+                        }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            title = "取消多选",
+                            subtitle = "退出多选，不改动任何指法",
+                        ) { exitSelecting() }
+                    } else {
+                        SjRow(
+                            title = "＋ 新建指法",
+                            subtitle = "切到目标应用指一下屏幕自动采集",
+                            icon = SjIcons.Add,
+                            accent = true,
+                            chevron = true,
+                        ) { pickFingerRule() }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            title = "☑ 多选指法",
+                            subtitle =
+                                if (entries.isEmpty()) "还没有指法可选择"
+                                else "勾选后可编成任务组，或移入指法分组",
+                            icon = SjIcons.Add,
+                            accent = entries.isNotEmpty(),
+                            chevron = entries.isNotEmpty(),
+                        ) {
+                            if (entries.isNotEmpty()) startSelecting()
+                        }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            title = "＋ 新建指法分组",
+                            icon = SjIcons.Add,
+                            accent = true,
+                            chevron = true,
+                        ) {
+                            mainVm.navigator.navigate(SjRuleGroupEditorRoute("", appId))
+                        }
                     }
                 }
             }
@@ -449,7 +673,7 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
     if (deleteTarget != null) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除这一指？") },
+            title = { Text("删除这条指法？") },
             text = {
                 Text(
                     "${deleteTarget.remark?.takeIf { it.isNotBlank() } ?: deleteTarget.summary()}\n\n删除后立即生效，无法撤销。"
@@ -494,19 +718,19 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
         )
     }
 
-    // 1.8.0j 删除指法分组：组内指法退回未分组，不删除指法本身
+    // 1.8.0j 删除指法分组：组内指法不再归属分组、直接平铺，不删除指法本身
     val deleteGroup = pendingDeleteGroup
     if (deleteGroup != null) {
         AlertDialog(
             onDismissRequest = { pendingDeleteGroup = null },
             title = { Text("删除分组「${deleteGroup.name}」？") },
-            text = { Text("分组会删除，组内指法退回「未分组」，指法本身不删除。") },
+            text = { Text("分组会删除，组内指法不再归属任何分组、直接平铺显示，指法本身不删除。") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         pendingDeleteGroup = null
                         SjFingerStore.removeRuleGroup(deleteGroup.id)
-                        message = "已删除分组，组内指法已退回未分组"
+                        message = "已删除分组，组内指法已平铺显示"
                     }
                 ) { Text("删除", color = SjColor.Warn) }
             },
@@ -515,17 +739,197 @@ fun SjAppRulesPage(route: SjAppRulesRoute) {
             },
         )
     }
+
+    // 1.8.0q 多选编成任务组：可改名、调序、决定是否同时停用原指法
+    if (showBuildGroup) {
+        AlertDialog(
+            onDismissRequest = { showBuildGroup = false },
+            title = { Text("编成任务组") },
+            text = {
+                Column {
+                    Text("组名", fontSize = 12.sp, color = SjColor.TextSub)
+                    OutlinedTextField(
+                        value = groupNameInput,
+                        onValueChange = { groupNameInput = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "步骤顺序（${selectedOrder.size} 步）",
+                        fontSize = 12.sp,
+                        color = SjColor.TextSub,
+                    )
+                    selectedOrder.forEachIndexed { index, step ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${index + 1}. ${step.remark?.takeIf { it.isNotBlank() } ?: step.summary()}",
+                                fontSize = 12.sp,
+                                color = SjColor.TextMain,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "↑",
+                                fontSize = 13.sp,
+                                color = if (index > 0) SjColor.Green else SjColor.Foot,
+                                modifier =
+                                    Modifier
+                                        .clickable { moveSelected(index, -1) }
+                                        .padding(horizontal = 6.dp),
+                            )
+                            Text(
+                                "↓",
+                                fontSize = 13.sp,
+                                color =
+                                    if (index < selectedOrder.lastIndex) SjColor.Green
+                                    else SjColor.Foot,
+                                modifier =
+                                    Modifier
+                                        .clickable { moveSelected(index, 1) }
+                                        .padding(horizontal = 6.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { disableSource = !disableSource },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (disableSource) "☑" else "☐",
+                            fontSize = 14.sp,
+                            color = SjColor.Green,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                        Text(
+                            "同时停用原指法（只是停用、不删除，可随时开回；避免同一个按钮被两路各点一次）",
+                            fontSize = 11.5.sp,
+                            color = SjColor.TextSub,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    SjNote(
+                        "任务组的每一步是原指法的副本；原指法的生效机制、次数上限、动作间隔、命中延迟不会带入，" +
+                            "步骤间隔与超时按任务组设置。",
+                    )
+                    if (buildErrors.isNotEmpty()) {
+                        SjNote(buildErrors.joinToString("；"), warn = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { buildGroup(false) }) { Text("编成任务组") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { buildGroup(true) }) { Text("编成并微调") }
+                    TextButton(onClick = { showBuildGroup = false }) { Text("取消") }
+                }
+            },
+        )
+    }
+
+    // 1.8.0q 多选移入指法分组：选目标分组，或移出分组（平铺显示）
+    if (showMoveDialog) {
+        AlertDialog(
+            onDismissRequest = { showMoveDialog = false },
+            title = { Text("移入指法分组（${selectedOrder.size} 条）") },
+            text = {
+                Column {
+                    SjNote("只改变归类，不改变指法的匹配行为；关闭某个分组会让组内指法暂时不参与匹配。")
+                    LazyColumn(Modifier.height(260.dp)) {
+                        items(appRuleGroups.size) { i ->
+                            val g = appRuleGroups[i]
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { applyMove(g.id) }
+                                    .padding(vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    g.name + if (g.enabled) "" else "（已关闭）",
+                                    fontSize = 14.sp,
+                                    color = SjColor.TextMain,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("›", fontSize = 14.sp, color = SjColor.Green)
+                            }
+                        }
+                        item {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { applyMove("") }
+                                    .padding(vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "不归入分组（平铺显示）",
+                                    fontSize = 14.sp,
+                                    color = SjColor.TextMain,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("›", fontSize = 14.sp, color = SjColor.Green)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMoveDialog = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 /**
- * 顶部模式带。
+ * 顶部三路状态带。
  *
- * 只做提示和入口，不在这一页重复四选——模式在应用策略页已经有一套完整语义
- * （含跟随默认），这里点开的是同一套选择器，选完立刻回来。
+ * 只做提示和入口，不在这一页重复拨开关——三路开关在应用策略页统一编辑。
+ * 文案按当前 focus 对应的那一路写实：订阅页说订阅规则，本地页说指法与任务组，
+ * 不把「下面 N 条规则」这种本页看不到的账算给用户，也不因关掉 GKD 路就误伤明鉴。
  */
 @Composable
-private fun ModeStrip(policy: AppPolicy, ruleTotal: Int, onEdit: () -> Unit) {
-    val blocked = ruleTotal > 0 && !policy.rulesOn
+private fun ModeStrip(
+    isSubs: Boolean,
+    subRuleCount: Int,
+    fingerCount: Int,
+    keywordAllowed: Boolean,
+    rulesAllowed: Boolean,
+    fingerAllowed: Boolean,
+    onEdit: () -> Unit,
+) {
+    val subOff = subRuleCount > 0 && !rulesAllowed
+    val fingerOff = fingerCount > 0 && !fingerAllowed
+    val blocked = if (isSubs) subOff else subOff || fingerOff
+    val channelLine =
+        "词捕${if (keywordAllowed) "开" else "关"} · 明鉴${if (fingerAllowed) "开" else "关"} · GKD${if (rulesAllowed) "开" else "关"}"
+    val detailLine =
+        if (isSubs) {
+            when {
+                subRuleCount == 0 -> "这个应用还没有订阅规则"
+                !rulesAllowed -> "这 $subRuleCount 条订阅规则不会运行（GKD 路已关）"
+                else -> "这 $subRuleCount 条订阅规则会照常运行"
+            }
+        } else {
+            when {
+                subOff && fingerOff ->
+                    "$subRuleCount 条订阅规则不参与；$fingerCount 条指法未生效（明鉴路已关）"
+                subOff -> "$subRuleCount 条订阅规则不会参与本应用；指法与任务组独立，不受影响"
+                fingerOff -> "$fingerCount 条指法未生效（明鉴路已关）；订阅规则与任务组不受影响"
+                subRuleCount > 0 -> "$subRuleCount 条订阅规则照常参与本应用；指法与任务组独立"
+                fingerCount > 0 -> "$fingerCount 条指法由明鉴独立控制"
+                else -> "这个应用还没有规则"
+            }
+        }
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
@@ -540,26 +944,22 @@ private fun ModeStrip(policy: AppPolicy, ruleTotal: Int, onEdit: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                "当前模式：${policy.label}",
+                channelLine,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (blocked) Color(0xFF8A5F22) else SjColor.TextMain,
                 maxLines = 1,
             )
             Text(
-                when {
-                    ruleTotal == 0 -> "这个应用还没有规则"
-                    blocked -> "下面 $ruleTotal 条规则不会运行"
-                    else -> "下面 $ruleTotal 条规则会照常运行"
-                },
+                detailLine,
                 fontSize = 11.sp,
                 color = if (blocked) Color(0xFFA8762F) else SjColor.Foot,
-                maxLines = 1,
+                maxLines = 2,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
         Text(
-            "改模式 ›",
+            "去应用策略 ›",
             fontSize = 12.sp,
             color = SjColor.Green,
             fontWeight = FontWeight.SemiBold,
@@ -677,9 +1077,6 @@ private fun SjSectionTitle(text: String, top: Int = 16) {
     )
 }
 
-/** 1.8.0j 未分组指法折叠块的稳定 key。 */
-private const val UNGROUPED_KEY = "__ungrouped__"
-
 /** 指法分组 → 编辑器路由的 JSON 编码（本文件独立命名，避免与分组编辑器同名冲突）。 */
 private object AppRuleGroupCodec {
     fun encode(group: SjFingerRuleGroup): String =
@@ -697,6 +1094,7 @@ private fun RuleGroupHeaderRow(
     group: SjFingerRuleGroup,
     count: Int,
     expanded: Boolean,
+    selecting: Boolean = false,
     onToggleExpand: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
@@ -708,12 +1106,15 @@ private fun RuleGroupHeaderRow(
             .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 展开/收起
+        // 展开/收起（多选态始终展开，避免组内指法看不到）
         Text(
             if (expanded) "▾" else "▸",
             fontSize = 14.sp,
             color = SjColor.Green,
-            modifier = Modifier.clickable { onToggleExpand() }.padding(end = 6.dp),
+            modifier =
+                Modifier
+                    .then(if (selecting) Modifier else Modifier.clickable { onToggleExpand() })
+                    .padding(end = 6.dp),
         )
         Box(
             Modifier
@@ -733,7 +1134,7 @@ private fun RuleGroupHeaderRow(
         Column(
             Modifier
                 .weight(1f)
-                .clickable { onEdit() },
+                .then(if (selecting) Modifier else Modifier.clickable { onEdit() }),
         ) {
             Text(
                 group.name.ifBlank { "未命名分组" },
@@ -752,47 +1153,19 @@ private fun RuleGroupHeaderRow(
                 color = if (group.enabled) SjColor.Foot else SjColor.Warn,
             )
         }
-        SjSwitch(
-            checked = group.enabled,
-            onCheckedChange = onToggleEnabled,
-            colors = sjSwitchColors(),
-        )
-        Text(
-            "✕",
-            fontSize = 13.sp,
-            color = SjColor.Foot,
-            modifier = Modifier.clickable { onDelete() }.padding(start = 8.dp),
-        )
-    }
-}
-
-/** 未分组指法折叠头行。 */
-@Composable
-private fun UngroupedHeaderRow(
-    count: Int,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onToggleExpand() }
-            .padding(start = 10.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(if (expanded) "▾" else "▸", fontSize = 14.sp, color = SjColor.Green, modifier = Modifier.padding(end = 6.dp))
-        Box(
-            Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(SjColor.IconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("未", fontSize = 13.sp, color = SjColor.Green, fontWeight = FontWeight.Bold)
+        if (!selecting) {
+            SjSwitch(
+                checked = group.enabled,
+                onCheckedChange = onToggleEnabled,
+                colors = sjSwitchColors(),
+            )
+            Text(
+                "✕",
+                fontSize = 13.sp,
+                color = SjColor.Foot,
+                modifier = Modifier.clickable { onDelete() }.padding(start = 8.dp),
+            )
         }
-        Spacer(Modifier.width(9.dp))
-        Text("未分组", fontSize = 14.sp, color = SjColor.TextMain, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Text("$count 条", fontSize = 11.sp, color = SjColor.Foot)
     }
 }
 
@@ -865,10 +1238,13 @@ private fun AppFingerGroupRow(
     }
 }
 
-/** 一条指法：质量点 + 摘要 + 机制；整行进编辑器，右侧 ✕ 直接删 */
+/** 一条指法：质量点 + 摘要 + 机制；整行进编辑器，右侧 ✕ 直接删；多选态改勾选并显示步骤序号 */
 @Composable
 private fun DetailRuleRow(
     spec: SjRuleSpec,
+    selecting: Boolean = false,
+    selectedIndex: Int = -1,
+    onToggleSelect: () -> Unit = {},
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -877,22 +1253,41 @@ private fun DetailRuleRow(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clickable { onEdit() }
+                .clickable { if (selecting) onToggleSelect() else onEdit() }
                 .padding(start = 14.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(
-                    when (quality) {
-                        SjQuality.Strong -> SjColor.Green
-                        SjQuality.Medium -> SjColor.Amber
-                        SjQuality.Weak -> SjColor.Warn
-                    }
+        if (selecting) {
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (selectedIndex >= 0) SjColor.Green.copy(alpha = 0.14f) else SjColor.IconBg
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (selectedIndex >= 0) "${selectedIndex + 1}" else "☐",
+                    fontSize = 11.sp,
+                    color = if (selectedIndex >= 0) SjColor.Green else SjColor.Foot,
+                    fontWeight = FontWeight.Bold,
                 )
-        )
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (quality) {
+                            SjQuality.Strong -> SjColor.Green
+                            SjQuality.Medium -> SjColor.Amber
+                            SjQuality.Weak -> SjColor.Warn
+                        }
+                    )
+            )
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             // 备注优先显示：备注是用户填给自己看的，没有备注才退回指纹摘要。
@@ -932,29 +1327,40 @@ private fun DetailRuleRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            "✎ 编辑",
-            fontSize = 11.5.sp,
-            color = SjColor.Green,
-            modifier =
-                Modifier
-                    .padding(start = 6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SjColor.Green.copy(alpha = 0.10f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-        Text(
-            "✕",
-            fontSize = 13.sp,
-            color = SjColor.Foot,
-            modifier =
-                Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onDelete() }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-        )
+        if (!selecting) {
+            Text(
+                "✎ 编辑",
+                fontSize = 11.5.sp,
+                color = SjColor.Green,
+                modifier =
+                    Modifier
+                        .padding(start = 6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SjColor.Green.copy(alpha = 0.10f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+            Text(
+                "✕",
+                fontSize = 13.sp,
+                color = SjColor.Foot,
+                modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onDelete() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+            )
+        }
     }
 }
+
+/** 与 SjFingerStore.sameRule 同一判据：六项身份字段全等视为同一条指法。 */
+private fun sameFingerSpec(a: SjRuleSpec, b: SjRuleSpec): Boolean =
+    a.packageName == b.packageName &&
+        a.activityName == b.activityName &&
+        a.className == b.className &&
+        a.text == b.text &&
+        a.resId == b.resId &&
+        a.contentDescription == b.contentDescription
 
 /**
  * 订阅里这个应用的组。

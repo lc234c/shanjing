@@ -265,10 +265,19 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
                 SjGroup("其他") {
                     SjRow(
                         "GKD",
-                        "订阅 · 手写规则 · 规则助手",
+                        if (store.enableMatch) "匹配中" else "已暂停",
                         icon = SjIcons.StackedDocuments,
+                        accent = store.enableMatch,
                         chevron = true,
+                        subtitle = "订阅 · 手写规则 · 规则助手",
                     ) { mainVm.navigator.navigate(GkdRoute) }
+                    SjDivider(startIndent = 50)
+                    SjRow(
+                        "手势连点",
+                        "纯坐标 · 录手势 · 定时循环",
+                        icon = SjIcons.ChannelMoveAxis,
+                        chevron = true,
+                    ) { mainVm.navigator.navigate(li.gkd.app.ui.navigation.SjGestureListRoute) }
                     SjDivider(startIndent = 50)
                     // 「自启与省电」1.3.8 起整组并进设置页，首页不再单开入口
                     SjRow("设置", "提示 · 自启 · 关于", icon = SjIcons.Settings, chevron = true) {

@@ -48,8 +48,8 @@ import li.gkd.app.rule.RuleConfigIndex
 import li.gkd.app.rule.RuleGroupConfigService
 import li.gkd.app.rule.RuleSetting
 import li.gkd.app.rule.RuleSwitchTarget
-import li.gkd.app.sjrule.LocalRuleGroup
-import li.gkd.app.sjrule.SjRuleStore
+import li.gkd.app.rule.LocalHandGroups
+import li.gkd.app.rule.LocalRuleGroup
 import li.gkd.app.subscription.SubscriptionRepository
 import li.gkd.app.ui.MainViewModel
 import li.gkd.app.ui.navigation.UpsertRuleGroupRoute
@@ -62,7 +62,7 @@ fun GkdHandRulesPage() {
     val mainVm = MainViewModel.requireCurrent()
     val snapshot by SubscriptionRepository.snapshotFlow.collectAsStateWithLifecycle()
     val snap = snapshot.value
-    val localGroups = remember(snap) { snap?.let(SjRuleStore::localGroupsOf).orEmpty() }
+    val localGroups = remember(snap) { snap?.let(LocalHandGroups::localGroupsOf).orEmpty() }
 
     var input by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -279,7 +279,7 @@ fun GkdHandRulesPage() {
                         pendingDelete = null
                         scope.launch {
                             val ok =
-                                SjRuleStore.removeGroup(
+                                LocalHandGroups.removeGroup(
                                     deleteTarget.appId,
                                     deleteTarget.groupKey,
                                 )

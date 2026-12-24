@@ -1,15 +1,20 @@
 package li.gkd.app.settings
 
 /*
- * 应用级策略：两套引擎（认词 / 规则）在每个应用上怎么分工。
+ * 应用级策略：词捕 / 明鉴 / GKD 三路在每个应用上怎么分工。
  *
- * 之前是两个独立的开关体系：
+ * 界面上是三路独立开关，关一路不影响另两路；其中明鉴走独立名单
+ * （SettingsStore.fingerOffApps / defaultFingerOn），词捕与 GKD 两路
+ * 仍收在四态 appPolicy 里作为持久化真相源。
+ *
+ * 历史上是两个独立的开关体系：
  *   keywordAppMode / keywordWhitelistOnly   管认词
  *   blockMatchAppList                       管规则
  * 两者可以配出矛盾状态（关掉认词但规则还在跑），界面上又分处两页，
- * 用户以为"这个应用关了"，实际只关了一半。这里把它们收成一个四态。
+ * 用户以为"这个应用关了"，实际只关了一半。这里把它们收成一个四态，
+ * 再由三路开关界面统一表达。
  *
- * 读取顺序（兼容老数据）：
+ * 四态读取顺序（兼容老数据）：
  *   ① appPolicy 里有显式记录 → 用它
  *   ② 旧字段 keywordAppMode == "off" 且 blockMatchAppList 含该应用 → 禁用
  *   ③ 只有 keywordAppMode == "off" → 仅规则

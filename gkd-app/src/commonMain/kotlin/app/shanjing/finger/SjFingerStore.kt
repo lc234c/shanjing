@@ -53,7 +53,7 @@ data class SjFingerData(
     val appMinScores: Map<String, Int> = emptyMap(),
     /**
      * 1.8.0j 应用内指法分组：每个分组带 packageName，只归类同一应用下的指法。
-     * 指法通过 SjRuleSpec.groupId 归属；groupId 为空表示未分组。
+     * 指法通过 SjRuleSpec.groupId 归属；groupId 为空表示不归属分组（平铺显示）。
      * 缺字段的旧 JSON 自动取空表，行为不变。
      */
     val ruleGroups: List<SjFingerRuleGroup> = emptyList(),
@@ -74,7 +74,7 @@ object SjFingerStore {
     /**
      * 参与匹配的指法：过滤掉「所属分组已关闭」的指法。
      * 分组开关只在这里生效，SjMatcher 与运行时状态机一行不改；
-     * 未分组（groupId 为空）的指法不受分组开关影响。
+     * 不归属分组（groupId 为空）的指法不受分组开关影响。
      */
     fun rules(): List<SjRuleSpec> {
         val data = mutableState.value
@@ -188,7 +188,7 @@ object SjFingerStore {
     private fun readLxRules(snapshot: SubscriptionSnapshot): List<SjRuleSpec> {
         val subscription = snapshot.subscriptions[SubscriptionIds.LOCAL] ?: return emptyList()
         val result = mutableListOf<SjRuleSpec>()
-        // 一指规则只会写进 apps（SjRuleCompiler.toRawGroup 不写 globalGroups），
+        // 一指规则只会写进 apps（不写 globalGroups），
         // globalGroups 只可能是用户手写规则，无需也不能读 lx。
         subscription.apps.forEach { app ->
             app.groups.forEach { group ->
@@ -306,6 +306,64 @@ object SjFingerStore {
         return emptyList()
     }
 
+    /**
+     * 1.8.0q：把选中的指法编成任务组（步骤为原指法的独立副本），可选同时停用原指法。
+     * 一次 persist 同时写入 groups 与 rules，避免「组已建、原指法没停」的中间态。
+     * [sourceRules] 指定被停用的原指法；留空时按 [SjFingerGroup.steps] 的 sameRule 定位。
+     * 返回校验错误（空表示成功）。
+     */
+    fun createGroupFromRules(
+        group: SjFingerGroup,
+        disableSource: Boolean,
+        sourceRules: List<SjRuleSpec> = emptyList(),
+    ): List<String> {
+        val (errors, next) = buildGroupFromRules(snapshot(), group, disableSource, sourceRules)
+        if (errors.isNotEmpty()) return errors
+        persist(next)
+        return emptyList()
+    }
+
+    /** 纯函数版：按勾选顺序生成任务组并可选停用原指法，供单测验证。 */
+    internal fun buildGroupFromRules(
+        current: SjFingerData,
+        group: SjFingerGroup,
+        disableSource: Boolean,
+        sourceRules: List<SjRuleSpec>,
+    ): Pair<List<String>, SjFingerData> {
+        val errors = group.validate()
+        if (errors.isNotEmpty()) return errors to current
+        val groups = current.groups.toMutableList()
+        val id = group.id.ifBlank { newGroupId() }
+        val normalized = group.copy(id = id)
+        val idx = groups.indexOfFirst { it.id == id }
+        if (idx >= 0) groups[idx] = normalized else groups += normalized
+        val rules =
+            if (!disableSource) {
+                current.rules
+            } else {
+                val sources = sourceRules.ifEmpty { group.steps }
+                current.rules.map { rule ->
+                    if (sources.any { sameRule(rule, it) }) rule.copy(status = false) else rule
+                }
+            }
+        return emptyList<String>() to current.copy(groups = groups, rules = rules)
+    }
+
+    /** 1.8.0q 批量移入指法分组的纯函数；groupId 为空表示移出分组、平铺显示。 */
+    internal fun moveRulesToGroupInData(
+        current: SjFingerData,
+        specs: List<SjRuleSpec>,
+        groupId: String,
+    ): SjFingerData {
+        if (specs.isEmpty()) return current
+        return current.copy(
+            rules =
+                current.rules.map { rule ->
+                    if (specs.any { sameRule(rule, it) }) rule.copy(groupId = groupId) else rule
+                }
+        )
+    }
+
     /** 删除一个任务组。 */
     fun removeGroup(id: String) {
         val current = snapshot()
@@ -338,7 +396,7 @@ object SjFingerStore {
         return emptyList()
     }
 
-    /** 删除一个指法分组；组内指法退回未分组（groupId 清空），指法本身不删。 */
+    /** 删除一个指法分组；组内指法不再归属分组（groupId 清空、平铺显示），指法本身不删。 */
     fun removeRuleGroup(id: String) {
         val current = snapshot()
         persist(
@@ -360,12 +418,10 @@ object SjFingerStore {
         )
     }
 
-    /** 把一条指法移入某分组（groupId 为空表示移出分组）。按 sameRule 定位。 */
-    fun moveRuleToGroup(spec: SjRuleSpec, groupId: String) {
-        val current = snapshot()
-        val rules =
-            current.rules.map { if (sameRule(it, spec)) it.copy(groupId = groupId) else it }
-        persist(current.copy(rules = rules))
+    /** 把一批指法移入某分组（groupId 为空表示移出分组、平铺显示）。按 sameRule 定位，一次落库。 */
+    fun moveRulesToGroup(specs: List<SjRuleSpec>, groupId: String) {
+        if (specs.isEmpty()) return
+        persist(moveRulesToGroupInData(snapshot(), specs, groupId))
     }
 
     /** 删除某应用的所有指法分组；该应用下指法的 groupId 一并清空。 */
@@ -390,6 +446,77 @@ object SjFingerStore {
     fun newRuleGroupId(): String = "rg-" + UUID.randomUUID().toString().take(8)
 
     fun clear() = persist(SjFingerData(fingerEnabled = snapshot().fingerEnabled))
+
+    /** 1.8.0o 完整快照：指法 + 任务组 + 指法分组 + 应用门槛，换机备份不丢任务组。 */
+    @Serializable
+    data class SjFingerSnapshot(
+        val version: Int = 1,
+        val rules: List<SjRuleSpec> = emptyList(),
+        val groups: List<SjFingerGroup> = emptyList(),
+        val ruleGroups: List<SjFingerRuleGroup> = emptyList(),
+        val appMinScores: Map<String, Int> = emptyMap(),
+    )
+
+    /** 导出完整快照（含版本字段，旧版导入文本仍兼容）。 */
+    fun exportSnapshotJson(): String =
+        json.encodeToString(SjFingerSnapshot.serializer(), snapshot().let {
+            SjFingerSnapshot(
+                version = 1,
+                rules = it.rules,
+                groups = it.groups,
+                ruleGroups = it.ruleGroups,
+                appMinScores = it.appMinScores,
+            )
+        })
+
+    /**
+     * 解析并合并完整快照或指法数组。返回成功导入的「指法 + 任务组」条数。
+     * 兼容旧版数组 / {"rules":[...]} 格式（此时只导入指法）。
+     */
+    fun importSnapshot(text: String): Result<Int> =
+        runCatching {
+            val trimmed = text.trim()
+            require(trimmed.isNotEmpty()) { "内容为空" }
+            val element = json.parseToJsonElement(trimmed)
+            val snapshotObj = element as? kotlinx.serialization.json.JsonObject
+            val hasGroups = snapshotObj?.containsKey("groups") == true ||
+                snapshotObj?.containsKey("ruleGroups") == true ||
+                snapshotObj?.containsKey("appMinScores") == true
+            if (hasGroups) {
+                val snap = json.decodeFromJsonElement(SjFingerSnapshot.serializer(), element)
+                val validRules = snap.rules.filter { it.validate().isEmpty() }
+                val validGroups = snap.groups.filter { it.validate().isEmpty() }
+                val validRuleGroups = snap.ruleGroups.filter { it.validate().isEmpty() }
+                val current = snapshot()
+                val rules = current.rules.toMutableList()
+                for (spec in validRules) {
+                    val idx = rules.indexOfFirst { sameRule(it, spec) }
+                    if (idx >= 0) rules[idx] = spec else rules += spec
+                }
+                val groups = current.groups.toMutableList()
+                for (group in validGroups) {
+                    val idx = groups.indexOfFirst { it.id == group.id }
+                    if (idx >= 0) groups[idx] = group else groups += group
+                }
+                val ruleGroups = current.ruleGroups.toMutableList()
+                for (rg in validRuleGroups) {
+                    val idx = ruleGroups.indexOfFirst { it.id == rg.id }
+                    if (idx >= 0) ruleGroups[idx] = rg else ruleGroups += rg
+                }
+                persist(
+                    current.copy(
+                        rules = rules,
+                        groups = groups,
+                        ruleGroups = ruleGroups,
+                        appMinScores = current.appMinScores + snap.appMinScores,
+                    ),
+                )
+                validRules.size + validGroups.size
+            } else {
+                val specs = parseJson(trimmed).getOrThrow()
+                import(specs)
+            }
+        }
 
     /** 导出成 JSON 数组，交给用户保存或分享（自有序列化，不依赖订阅模块）。 */
     fun exportJson(rules: List<SjRuleSpec>): String =

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.shanjing.ui.SjIcons
 import li.gkd.app.META
 import li.gkd.app.error.messageResource
 import li.gkd.app.model.findOption
@@ -46,7 +47,6 @@ import li.gkd.app.ui.component.GkBatchActionMenuItem
 import li.gkd.app.ui.component.GkDesktopKeyHandler
 import li.gkd.app.ui.component.GkIcons
 import li.gkd.app.ui.component.GkLoadingState
-import li.gkd.app.ui.component.GkMatchingBanner
 import li.gkd.app.ui.component.GkMultiSelectionActions
 import li.gkd.app.ui.component.GkMultiSelectionTopAppBar
 import li.gkd.app.ui.component.GkPullToRefreshBox
@@ -268,8 +268,6 @@ fun subsManagePage(
                         }
                     } else {
                         GkSubscriptionActions(
-                            matching = store.enableMatch,
-                            onToggleMatching = vm::toggleMatching,
                             onSettings = { vm.setSettingsDialogVisible(true) },
                         )
                     }
@@ -306,7 +304,23 @@ fun subsManagePage(
                 }
             }
         Column(modifier = Modifier.padding(contentPadding).fillMaxSize()) {
-            GkMatchingBanner(store.enableMatch, vm::enableMatching)
+            // 与「闪净一词」「闪净一指」同款主开关，替代原来的顶栏小胶囊与上游提示卡
+            SjGroup(null) {
+                SjSwitchRow(
+                    title = "GKD 规则匹配",
+                    checked = store.enableMatch,
+                    icon = SjIcons.FlashOn,
+                    subtitle =
+                        if (store.enableMatch) {
+                            "规则匹配已开启 · 订阅与手写规则生效中"
+                        } else {
+                            "规则匹配已关闭 · 不会自动点任何东西"
+                        },
+                ) { on ->
+                    SettingsRepository.updateSettings { it.copy(enableMatch = on) }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             GkPullToRefreshBox(
                 modifier = Modifier.weight(1f),
                 isRefreshing = refreshProgress,
