@@ -79,6 +79,12 @@ class SettingsCompatibilityTest {
         assertEquals(0, defaults.subsAppRuleDisplayMode)
         assertEquals(0, defaults.updateChannel)
         assertEquals(1, defaults.snapshotDisplayMode)
+        // 1.8.2b 视觉证据子开关：老配置里没有这三个字段，读出来必须仍是「默认全开」，
+        // 否则升级后所有应用的找图/找色/OCR 会在用户没动过的情况下静默失效。
+        assertTrue(defaults.defaultVisionOn)
+        assertEquals(emptyList<String>(), defaults.visionOffApps)
+        assertEquals(emptyList<String>(), defaults.visionOnApps)
+        assertTrue(AppPolicies.visionOn(defaults, "com.demo"))
         val inherited = Json.decodeFromString<SettingsStore>("""{"appGroupType":7}""")
         assertEquals(7, inherited.serviceScopeAppGroupType)
         assertEquals(7, inherited.subsExcludeAppGroupType)

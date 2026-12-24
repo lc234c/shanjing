@@ -70,7 +70,7 @@ fun SjPrivilegePage(route: SjPrivilegeRoute) {
                     },
                 )
             }
-            SjNote("强身份门槛在每条指法的像素证据卡片里单独设置（默认 85%）。整屏截图只在内存处理，不落盘、不上传。")
+            SjNote("强身份门槛在每条指法的像素证据卡片里单独设置（默认 85%）。整屏截图只在内存处理，不落盘、不上传。个别应用想单独放开或收紧，去「应用策略」里那个应用的「视觉证据」开关（明鉴的子路，关掉只是不为它抓屏，指法照跑）。")
         }
 
         Spacer(Modifier.height(10.dp))
@@ -89,7 +89,7 @@ fun SjPrivilegePage(route: SjPrivilegeRoute) {
                 SjDivider()
                 SjChoice(
                     title = if (lang == "zh") "中文模型（6622 字）" else "英文模型（126 字符）",
-                    subtitle = "det.nb / rec.nb / cls.nb / keys.txt · 已导入应用私有目录",
+                    subtitle = "det.nb / rec.nb / keys.txt · cls.nb 可选（180° 方向纠正）· 已导入应用私有目录",
                     selected = cfg.ocrModel == lang,
                     onClick = { sjSelectOcrModel(lang) },
                 )

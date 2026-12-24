@@ -212,6 +212,16 @@ object SjFingerRuntime {
         AppPolicies.fingerOn(SettingsRepository.settings.value, appId)
 
     /**
+     * 该应用是否允许视觉证据（找图 / 找色 / OCR）。
+     *
+     * 明鉴的子开关：抓屏 + 像素比对是明鉴里最贵的一路，光有全局总开关不够 ——
+     * 用户想「这个应用的指法照跑，但别为它截图」时没有落点。判定与明鉴同构
+     * （显式关 → 显式开 → 跟随 defaultVisionOn），读内存态 StateFlow，无 IO、无 IPC。
+     */
+    private fun visionAllows(appId: String): Boolean =
+        AppPolicies.visionOn(SettingsRepository.settings.value, appId)
+
+    /**
      * 无障碍事件入口。由 A11yService 在词捕之后调用（非 suspend）。
      * 只处理窗口内容变化类事件：进入新页面、列表刷新时匹配一次。
      */
@@ -354,7 +364,8 @@ object SjFingerRuntime {
     }
 
     /**
-     * 像素证据兜底：只在视觉识别总开关打开、节点树全未命中、且有像素规则时异步取帧。
+     * 像素证据兜底：只在视觉识别总开关打开、该应用没单独关掉视觉证据、
+     * 节点树全未命中、且有像素规则时异步取帧。
      * 取帧是回调式异步，不能阻塞无障碍事件回调；同帧只点一个像素目标，避免抢屏。
      * 任务组状态机对时序敏感，仍走节点树，不接入像素证据。
      */
@@ -366,6 +377,8 @@ object SjFingerRuntime {
         activityName: String?,
     ) {
         if (!SjVisionStore.snapshot().visionEnabled) return
+        // 单应用先拦：这里返回就根本不申请帧，省电也省 MediaProjection 会话
+        if (!visionAllows(packageName)) return
         val pixelSpecs =
             candidates.filter {
                 it.status && it.hasPixel &&
@@ -376,7 +389,9 @@ object SjFingerRuntime {
         appScope.launchLogged {
             try {
                 val frame = SjVisionRuntime.acquireFrame(service, screen) ?: return@launchLogged
+                // 取帧期间用户可能切了应用或改了开关，这里再核一遍
                 if (!enabled() || !isInteractive || !fingerAllows(packageName)) return@launchLogged
+                if (!visionAllows(packageName) || !SjVisionStore.snapshot().visionEnabled) return@launchLogged
                 for (spec in pixelSpecs) {
                     val effective = withAppThreshold(spec, packageName)
                     val hit =

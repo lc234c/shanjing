@@ -8,6 +8,8 @@
  * 三路各自独立；AppPolicies 里的四态（appPolicy）仍是词捕与 GKD 两路的
  * 持久化真相源，与明鉴独立名单一起构成兼容层。旧字段（keywordAppMode /
  * blockMatchAppList）仍会被同步写入，备份导出和回滚都不受影响。
+ * 1.8.2b 起「视觉证据」（找图 / 找色 / OCR）作为明鉴的子开关挂在本页：
+ * 名单写法与明鉴同构，关掉只是不为该应用抓屏，指法节点规则照跑。
  *
  * 性能（2026-12）：这个页面可能有上千个应用，之前用竖向滚动 Column 一次性
  * 组合全部行，每行还各自订阅一次 AppInfoRepository，进入时肉眼可见地卡。
@@ -285,6 +287,8 @@ fun PolicyPage() {
     val defaultPolicy = AppPolicies.defaultOf(store)
     // 明鉴全局默认档（方向二第三路开关的初始值）
     val defaultFingerOn = store.defaultFingerOn
+    // 视觉证据全局默认档（1.8.2b：明鉴下面的抓屏子开关）
+    val defaultVisionOn = store.defaultVisionOn
     // 规则筛选只筛显示，不筛计数：菜单里的「有规则 12 / 未生效 2」是当前
     // 其它筛选下的全集，点进去之前就知道会剩几个。
     val rowsAndCounts =
@@ -449,6 +453,7 @@ fun PolicyPage() {
      * 批量设置（方向二：三路一起写）。
      *
      * 词捕 / GKD 两路合成四态写 [AppPolicies.withPolicy]，明鉴单独写显式名单。
+     * 1.8.2b 起再带上视觉证据这条明鉴子路，同样写显式名单。
      * 逐条套用同一个「上一版 settings」，而不是每条都读一次仓库：
      * 后者在几十上百个应用时会把 updateSettings 写成 N 次，每次都要通知全部订阅者。
      */
@@ -457,6 +462,7 @@ fun PolicyPage() {
         keywordOn: Boolean,
         rulesOn: Boolean,
         fingerOn: Boolean,
+        visionOn: Boolean,
     ) {
         val policy =
             when {
@@ -470,7 +476,12 @@ fun PolicyPage() {
         appIds.forEach { appId ->
             val (settings, blockedList) =
                 AppPolicies.withPolicy(nextSettings, nextBlocked, appId, policy)
-            nextSettings = AppPolicies.withFingerOn(settings, appId, fingerOn)
+            nextSettings =
+                AppPolicies.withVisionOn(
+                    AppPolicies.withFingerOn(settings, appId, fingerOn),
+                    appId,
+                    visionOn,
+                )
             nextBlocked = blockedList
         }
         SettingsRepository.updateSettings { nextSettings }
@@ -529,6 +540,7 @@ fun PolicyPage() {
                         defaultPolicy.keywordOn,
                         defaultPolicy.rulesOn,
                         defaultFingerOn,
+                        defaultVisionOn,
                     ) { editingDefault = true }
                 }
             }
@@ -658,7 +670,8 @@ fun PolicyPage() {
                 item(key = "note") {
                     SjNote(
                         "三路引擎各管各的：词捕认字、明鉴跑指法、GKD 跑订阅与手写规则；" +
-                            "关掉哪路，哪路就不参与这个应用。分不清时先留默认，真跳不过再单独调。",
+                            "关掉哪路，哪路就不参与这个应用。视觉证据（找图 / 找色 / OCR）是明鉴下要抓屏的子开关，" +
+                            "嫌某个应用截图太费电就单独关掉它。分不清时先留默认，真跳不过再单独调。",
                     )
                 }
             }
@@ -666,14 +679,15 @@ fun PolicyPage() {
     }
 
     if (editingDefault) {
-        EngineTriplePickDialog(
-            title = "全局默认 · 三路引擎",
+        EngineQuadPickDialog(
+            title = "全局默认 · 三路引擎 + 视觉",
             subtitle = "没单独设置的应用走这里；关掉的路不生效",
             initKeyword = defaultPolicy.keywordOn,
             initRules = defaultPolicy.rulesOn,
             initFinger = defaultFingerOn,
+            initVision = defaultVisionOn,
             onDismiss = { editingDefault = false },
-            onConfirm = { keywordOn, rulesOn, fingerOn ->
+            onConfirm = { keywordOn, rulesOn, fingerOn, visionOn ->
                 editingDefault = false
                 val policy =
                     when {
@@ -683,9 +697,12 @@ fun PolicyPage() {
                         else -> AppPolicy.OFF
                     }
                 SettingsRepository.updateSettings { s ->
-                    AppPolicies.withDefaultFingerOn(
-                        AppPolicies.withDefaultPolicy(s, policy),
-                        fingerOn,
+                    AppPolicies.withDefaultVisionOn(
+                        AppPolicies.withDefaultFingerOn(
+                            AppPolicies.withDefaultPolicy(s, policy),
+                            fingerOn,
+                        ),
+                        visionOn,
                     )
                 }
             },
@@ -722,16 +739,17 @@ fun PolicyPage() {
 
     if (batchDialog) {
         val count = selected.size
-        EngineTriplePickDialog(
+        EngineQuadPickDialog(
             title = "给 $count 个应用设置",
-            subtitle = "三路一起写入；初始为当前全局默认，拨动后应用",
+            subtitle = "三路引擎 + 视觉一起写入；初始为当前全局默认，拨动后应用",
             initKeyword = defaultPolicy.keywordOn,
             initRules = defaultPolicy.rulesOn,
             initFinger = defaultFingerOn,
+            initVision = defaultVisionOn,
             onDismiss = { batchDialog = false },
-            onConfirm = { keywordOn, rulesOn, fingerOn ->
+            onConfirm = { keywordOn, rulesOn, fingerOn, visionOn ->
                 batchDialog = false
-                applyMany(selected, keywordOn, rulesOn, fingerOn)
+                applyMany(selected, keywordOn, rulesOn, fingerOn, visionOn)
                 selectionMode = false
                 selected = emptySet()
             },
@@ -751,6 +769,7 @@ private fun GlobalPolicyCard(
     keywordOn: Boolean,
     rulesOn: Boolean,
     fingerOn: Boolean,
+    visionOn: Boolean,
     onClick: () -> Unit,
 ) {
     Column(
@@ -784,6 +803,7 @@ private fun GlobalPolicyCard(
                         append("词捕").append(if (keywordOn) "✓" else "✗")
                         append(" 明鉴").append(if (fingerOn) "✓" else "✗")
                         append(" GKD").append(if (rulesOn) "✓" else "✗")
+                        append(" 视觉").append(if (visionOn) "✓" else "✗")
                     },
                     fontSize = 11.5.sp,
                     color = SjColor.Green,
@@ -800,7 +820,7 @@ private fun GlobalPolicyCard(
                 .background(Color(0xFFF0F4EF)),
         )
         Text(
-            "三路各自独立：关掉的路不生效。单独调整请点下方应用；批量设置同样三路。",
+            "三路各自独立：关掉的路不生效。视觉是明鉴下的抓屏子开关，关指法照跑。单独调整请点下方应用；批量设置同理。",
             fontSize = 11.5.sp,
             color = SjColor.Foot,
             lineHeight = 18.sp,
@@ -1211,6 +1231,8 @@ private fun AppPolicySheet(
     val keywordAllowed = AppPolicies.keywordChannelOn(store, blocked, appId)
     val rulesAllowed = AppPolicies.rulesOn(store, blocked, appId)
     val fingerAllowed = AppPolicies.fingerOn(store, appId)
+    // 视觉证据是明鉴的子路：这里只回答应用级允许不允许，运行时还要过总开关
+    val visionAllowed = AppPolicies.visionOn(store, appId)
     // 分路求和：订阅/手写看 GKD 路，指法看明鉴路，关一路不抹掉另一路的在跑数
     val running =
         if (stat == null) 0
@@ -1261,7 +1283,7 @@ private fun AppPolicySheet(
                     )
                     Text(
                         buildString {
-                            append("词捕${if (keywordAllowed) "开" else "关"} · 明鉴${if (fingerAllowed) "开" else "关"} · GKD${if (rulesAllowed) "开" else "关"}")
+                            append("词捕${if (keywordAllowed) "开" else "关"} · 明鉴${if (fingerAllowed) "开" else "关"} · GKD${if (rulesAllowed) "开" else "关"} · 视觉${if (visionAllowed) "开" else "关"}")
                             if (followed) append(" · 跟随默认")
                             if (hits > 0) append(" · 命中 $hits 次")
                         },
@@ -1306,10 +1328,11 @@ private fun AppPolicySheet(
                     )
                 }
             }
-            EngineTripleBlock(
+            EngineQuadBlock(
                 keywordAllowed = keywordAllowed,
                 rulesAllowed = rulesAllowed,
                 fingerAllowed = fingerAllowed,
+                visionAllowed = visionAllowed,
                 globalKeywordOn = kwEnabled.keywordEnabled,
                 onKeyword = { on ->
                     // 与 GKD 路对称：写回四态（真正决定词捕跑不跑），并清掉名单残留，
@@ -1339,6 +1362,11 @@ private fun AppPolicySheet(
                 onFinger = { on ->
                     SettingsRepository.updateSettings {
                         AppPolicies.withFingerOn(it, appId, fingerOn = on)
+                    }
+                },
+                onVision = { on ->
+                    SettingsRepository.updateSettings {
+                        AppPolicies.withVisionOn(it, appId, visionOn = on)
                     }
                 },
             )
@@ -1508,18 +1536,21 @@ private fun AppPolicySheet(
  * 切回词捕引擎原样恢复。角探已在 1.4.8 移除，这里只剩词捕一项。
  */
 /**
- * 三路引擎开关（方案一）：词捕 / 明鉴 / GKD 各自独立，互不牵连。
+ * 三路引擎开关（方案一）+ 视觉证据子开关（1.8.2b）：词捕 / 明鉴 / GKD 各自独立，互不牵连；
+ * 视觉挂在明鉴下面，关掉只停抓屏，不停指法。
  * 每一路都显示本应用状态 + 全局总闸是否放行，关掉的开关不会假装生效。
  */
 @Composable
-private fun EngineTripleBlock(
+private fun EngineQuadBlock(
     keywordAllowed: Boolean,
     rulesAllowed: Boolean,
     fingerAllowed: Boolean,
+    visionAllowed: Boolean,
     globalKeywordOn: Boolean,
     onKeyword: (Boolean) -> Unit,
     onRules: (Boolean) -> Unit,
     onFinger: (Boolean) -> Unit,
+    onVision: (Boolean) -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Column(
@@ -1573,6 +1604,22 @@ private fun EngineTripleBlock(
             checked = rulesAllowed,
             enabled = true,
             onChange = onRules,
+        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+        // 视觉证据不改变指法，只决定「要不要为这个应用抓屏比对像素」，所以挂在明鉴后面
+        ChannelSwitchRow(
+            title = "视觉证据",
+            subtitle = "找图 / 找色 / OCR · 明鉴子路",
+            state =
+                when {
+                    !visionAllowed -> "本应用已关（不抓屏）"
+                    !fingerAllowed -> "明鉴已关，暂不生效"
+                    else -> "生效中"
+                },
+            active = visionAllowed && fingerAllowed,
+            checked = visionAllowed,
+            enabled = true,
+            onChange = onVision,
         )
     }
 }
@@ -1769,24 +1816,27 @@ private fun buildAppRuleStats(
 }
 
 /**
- * 三路引擎勾选弹层（方向二）：全局默认 / 批量设置共用。
+ * 三路引擎 + 视觉证据勾选弹层（方向二）：全局默认 / 批量设置共用。
  *
  * 词捕 / 明鉴 / GKD 三路各自一个开关，拨到哪路生效、不勾不生效。
- * 三个开关是弹层内的本地状态，点「确定」才一次性写回，避免拨一路就落库。
+ * 第四个是明鉴下的「视觉证据」子开关（找图 / 找色 / OCR，唯一要抓屏的一路）。
+ * 四个开关是弹层内的本地状态，点「确定」才一次性写回，避免拨一路就落库。
  */
 @Composable
-private fun EngineTriplePickDialog(
+private fun EngineQuadPickDialog(
     title: String,
     subtitle: String,
     initKeyword: Boolean,
     initRules: Boolean,
     initFinger: Boolean,
+    initVision: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (keywordOn: Boolean, rulesOn: Boolean, fingerOn: Boolean) -> Unit,
+    onConfirm: (keywordOn: Boolean, rulesOn: Boolean, fingerOn: Boolean, visionOn: Boolean) -> Unit,
 ) {
     var keyword by remember { mutableStateOf(initKeyword) }
     var rules by remember { mutableStateOf(initRules) }
     var finger by remember { mutableStateOf(initFinger) }
+    var vision by remember { mutableStateOf(initVision) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
@@ -1810,12 +1860,14 @@ private fun EngineTriplePickDialog(
                         TriplePickRow("明鉴引擎", "指法 · 自有 matcher", finger) { finger = it }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
                         TriplePickRow("GKD 引擎", "订阅 / 本地手写规则", rules) { rules = it }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
+                        TriplePickRow("视觉证据", "找图 / 找色 / OCR · 明鉴子路，要抓屏", vision) { vision = it }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(keyword, rules, finger) }) { Text("确定") }
+            TextButton(onClick = { onConfirm(keyword, rules, finger, vision) }) { Text("确定") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

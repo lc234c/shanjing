@@ -71,4 +71,35 @@ class SjOcrPostProcessTest {
         assertEquals(0f, out[1], 0.0001f)
         assertEquals(0f, out[2], 0.0001f)
     }
+
+    @Test
+    fun `rotate180 flips nhwc crop both axes`() {
+        // 2×1，左蓝右红（NHWC 的 BGR）；180° 后应变成左红右蓝
+        val bgr = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f)
+        val rotated = SjOcrPostProcess.rotate180(SjOcrRecInput(bgr, 2, 1))
+        assertEquals(2, rotated.width)
+        assertEquals(1, rotated.height)
+        assertTrue(rotated.bgr[0] < 0.01f && rotated.bgr[2] > 0.99f, "left=${rotated.bgr[0]}..${rotated.bgr[2]}")
+        assertTrue(rotated.bgr[3] > 0.99f && rotated.bgr[5] < 0.01f, "right=${rotated.bgr[3]}..${rotated.bgr[5]}")
+    }
+
+    @Test
+    fun `rotate180 flips vertically too`() {
+        // 2×2，只有左上角为 1；180° 后应为右下角
+        val src = floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        val out = SjOcrPostProcess.rotate180(SjOcrRecInput(src, 2, 2)).bgr
+        assertEquals(0f, out[0], 0.0001f)
+        assertEquals(1f, out[9], 0.0001f)
+    }
+
+    @Test
+    fun `cls input keeps aspect and zero pads the right`() {
+        val src = SjOcrRecInput(FloatArray(40 * 8 * 3) { 1f }, 40, 8)
+        val data = SjOcrPostProcess.clsInput(src, targetHeight = 48, targetWidth = 175)
+        assertEquals(48 * 175 * 3, data.size)
+        // ratio = min(175/40, 48/8) = 4.375 → 有效区 175×35，其余补 0
+        assertTrue(data[34 * 175 * 3] > 0.99f, "row 34 should carry image")
+        assertEquals(0f, data[36 * 175 * 3], 0.0001f)
+        assertEquals(0f, data[(47 * 175 + 174) * 3], 0.0001f)
+    }
 }

@@ -94,6 +94,47 @@ class SjPixelMatchTest {
     }
 
     @Test
+    fun `findImages returns every separated match`() {
+        val w = 96
+        val h = 48
+        val tw = 10
+        val th = 8
+        val tplPx = IntArray(tw * th) { i -> if (i % 3 == 0) argb(30, 200, 90) else argb(220, 40, 60) }
+        val base = IntArray(w * h) { argb(120, 120, 120) }
+        val spots = listOf(5 to 5, 35 to 20, 70 to 8)
+        for ((ox, oy) in spots) {
+            for (y in 0 until th) {
+                for (x in 0 until tw) {
+                    base[(oy + y) * w + ox + x] = tplPx[y * tw + x]
+                }
+            }
+        }
+        val frame = SjRgbImage(base, w, h)
+        val tpl = SjRgbImage(tplPx, tw, th)
+
+        val hits = SjPixelMatch.findImages(frame, tpl, threshold = 0.85f, maxResults = 8)
+        assertTrue(hits.size >= 3, "hits=${hits.size}")
+        assertTrue(hits.zipWithNext().all { it.first.score >= it.second.score }, "未按分数降序")
+        for (hit in hits.take(3)) {
+            assertTrue(hit.score >= 0.85f, "score=${hit.score}")
+            assertTrue(
+                spots.any { (ox, oy) ->
+                    kotlin.math.abs(hit.left - ox) <= 2 && kotlin.math.abs(hit.top - oy) <= 2
+                },
+                "命中不在预设位置：$hit",
+            )
+        }
+        // maxResults 生效
+        assertEquals(2, SjPixelMatch.findImages(frame, tpl, threshold = 0.85f, maxResults = 2).size)
+        // findImage 与多目标接口同口径：就是第一命中
+        val single = SjPixelMatch.findImage(frame, tpl, threshold = 0.85f)
+        assertNotNull(single)
+        assertEquals(hits[0].left, single.left)
+        assertEquals(hits[0].top, single.top)
+        assertEquals(hits[0].score, single.score, 0.0001f)
+    }
+
+    @Test
     fun `anchors and region parse`() {
         val hit = SjPixelHit(10, 20, 50, 60, 0.9f, 1L)
         assertEquals(10 to 20, SjPixelMatch.anchorPoint(hit, SjPixelMatch.ANCHOR_TOP_LEFT))

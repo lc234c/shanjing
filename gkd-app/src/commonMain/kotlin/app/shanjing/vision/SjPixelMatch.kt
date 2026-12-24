@@ -187,8 +187,10 @@ object SjPixelMatch {
     // ------------------------------------------------------------------ 找图
 
     /**
-     * 限定区域模板匹配。返回 ZNCC 最高且通过 NMS 的候选框（坐标为原帧像素）。
-     * [edgeMode] 为 true 时改用 Sobel 梯度幅值，抗换肤/亮度变化。
+     * 限定区域模板匹配，只取最优的一个命中框。
+     *
+     * 内部同样跑完 NMS，所以多目标场景请直接用 [findImages] —— 这里等价于
+     * `findImages(..., maxResults = 1)`，保留单值返回是为了老规则与调用点不变。
      */
     fun findImage(
         frame: SjRgbImage,
@@ -196,9 +198,27 @@ object SjPixelMatch {
         region: SjPixelRegion = SjPixelRegion(),
         threshold: Float = 0.85f,
         edgeMode: Boolean = false,
-    ): SjPixelHit? {
+    ): SjPixelHit? = findImages(frame, template, region, threshold, edgeMode, 1).firstOrNull()
+
+    /**
+     * 多目标找图：返回 ZNCC 过阈、且经贪心 NMS 去重的命中框，按分数从高到低排列。
+     *
+     * 一次「粗筛 top-K → 精算」的扫描就能同时给出所有目标，代价与 [findImage] 基本相同；
+     * 适合「同一种按钮/图标出现多个，要点第 N 个」或「先数有几个」这类规则。
+     * [maxResults] 是返回上限（粗筛本身只有 TOP_K 个候选，给再大也不会超过它）。
+     * [edgeMode] 为 true 时改用 Sobel 梯度幅值，抗换肤/亮度变化。
+     */
+    fun findImages(
+        frame: SjRgbImage,
+        template: SjRgbImage,
+        region: SjPixelRegion = SjPixelRegion(),
+        threshold: Float = 0.85f,
+        edgeMode: Boolean = false,
+        maxResults: Int = 8,
+    ): List<SjPixelHit> {
         val start = nowMs()
-        if (frame.isEmpty() || template.isEmpty()) return null
+        if (frame.isEmpty() || template.isEmpty()) return emptyList()
+        val limit = maxOf(1, maxResults)
         val scale = minOf(
             1f,
             MAX_FRAME_SIDE.toFloat() / maxOf(frame.width, frame.height),
@@ -208,7 +228,7 @@ object SjPixelMatch {
         val fh = (frame.height * scale).toInt().coerceAtLeast(1)
         val tw = (template.width * scale).toInt().coerceAtLeast(1).coerceAtMost(MAX_TEMPLATE_SIDE)
         val th = (template.height * scale).toInt().coerceAtLeast(1).coerceAtMost(MAX_TEMPLATE_SIDE)
-        if (tw > fw || th > fh) return null
+        if (tw > fw || th > fh) return emptyList()
 
         val smallFrame = downsampleRgb(frame, fw, fh)
         val smallTemplate = downsampleRgb(template, tw, th)
@@ -226,7 +246,7 @@ object SjPixelMatch {
         val y1 = (fh * (region.y + region.h)).toInt().coerceIn(y0 + th, fh)
         val maxCx = x1 - tw
         val maxCy = y1 - th
-        if (maxCx < x0 || maxCy < y0) return null
+        if (maxCx < x0 || maxCy < y0) return emptyList()
 
         // 第一级：同尺度左上角裁片粗筛（与完整模板窗口原点对齐，绝不能做中心裁片，
         // 否则候选整体偏移 offX/offY；也不缩放模板而让帧窗口保持原尺度）。
@@ -239,7 +259,7 @@ object SjPixelMatch {
         val coarseY = IntArray(TOP_K)
         val tMean = mean(coarseT)
         val tStd = std(coarseT, tMean)
-        if (tStd < 1e-4f) return null
+        if (tStd < 1e-4f) return emptyList()
         for (cy in y0..maxCy) {
             for (cx in x0..maxCx) {
                 val s = nccAt(frameGray, fw, fh, cx + inset, cy + inset, cw, ch, coarseT, tMean, tStd, 1)
@@ -262,7 +282,7 @@ object SjPixelMatch {
         val integralSq = integralImageSquare(frameGray, fw, fh)
         val tMeanFull = mean(templateGray)
         val tVarFull = variance(templateGray, tMeanFull)
-        if (tVarFull < 1e-4f) return null
+        if (tVarFull < 1e-4f) return emptyList()
         val refineStep = if (effTw * effTh > 2_048) 2 else 1
 
         val scored = mutableListOf<SjPixelHit>()
@@ -284,16 +304,17 @@ object SjPixelMatch {
                 scored += SjPixelHit(left, top, right, bottom, score, 0L)
             }
         }
-        if (scored.isEmpty()) return null
+        if (scored.isEmpty()) return emptyList()
         scored.sortByDescending { it.score }
         // 贪心 NMS：IoU > 0.5 抑制重叠框
         val kept = mutableListOf<SjPixelHit>()
         for (candidate in scored) {
             if (kept.any { iou(it, candidate) > NMS_IOU }) continue
             kept += candidate
+            if (kept.size >= limit) break
         }
-        val best = kept.firstOrNull() ?: return null
-        return best.copy(costMs = nowMs() - start)
+        val cost = nowMs() - start
+        return kept.map { it.copy(costMs = cost) }
     }
 
     /** 按九宫格锚点把命中框折算成点击点。 */

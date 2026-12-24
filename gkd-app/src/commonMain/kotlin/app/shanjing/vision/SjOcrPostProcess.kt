@@ -4,10 +4,11 @@
  * 纯 Kotlin 实现，不引入 OpenCV：
  *   · DBNet 概率图 → 二值化 → 连通域 → 最小外接矩形 → box score → unclip；
  *   · CRNN 输出 → CTC 贪心解码（blank=0，去连续重复）；
- *   · 四点文本框 → 透视变换 + 双线性采样 → 识别输入（BGR/NCHW 由调用方填充）。
+ *   · 四点文本框 → 透视变换 + 双线性采样 → 识别输入（BGR/NCHW 由调用方填充）；
+ *   · 方向分类预处理 + 180° 翻转（cls.nb 缺失时这条整段跳过，det+rec 照常出结果）。
  *
  * 参数与 PaddleOCR 官方 deploy/android_demo 一致：
- *   det_db_thresh=0.3、box_thresh=0.5、unclip_ratio=1.6、min_size=3。
+ *   det_db_thresh=0.3、box_thresh=0.5、unclip_ratio=1.6、min_size=3、cls image_shape=3×48×175。
  */
 package app.shanjing.vision
 
@@ -509,4 +510,90 @@ object SjOcrPostProcess {
         }
         return out
     }
+
+    // ------------------------------------------------------------------ 方向分类（可选 cls.nb）
+
+    /**
+     * 把识别裁片转成方向分类输入：等比缩放进 [targetHeight]×[targetWidth]，不足处右侧补 0。
+     * 与 PaddleOCR `ClsResizeImg`（image_shape=[3,48,175]）一致，输入为 NHWC(BGR) 的 0..1。
+     */
+    fun clsInput(
+        src: SjOcrRecInput,
+        targetHeight: Int = CLS_HEIGHT,
+        targetWidth: Int = CLS_WIDTH,
+    ): FloatArray {
+        if (src.width <= 0 || src.height <= 0) return FloatArray(targetHeight * targetWidth * 3)
+        val ratio = min(
+            targetWidth.toFloat() / src.width,
+            targetHeight.toFloat() / src.height,
+        ).coerceAtMost(1e6f)
+        val dw = max(1, min((src.width * ratio).toInt(), targetWidth))
+        val dh = max(1, min((src.height * ratio).toInt(), targetHeight))
+        val scaled = resizeFloatNhwc(src.bgr, src.width, src.height, dw, dh)
+        val out = FloatArray(targetHeight * targetWidth * 3)
+        for (y in 0 until dh) {
+            System.arraycopy(scaled, y * dw * 3, out, y * targetWidth * 3, dw * 3)
+        }
+        return out
+    }
+
+    /** 180° 翻转识别裁片（NHWC 三通道），方向分类判定为倒置时使用。 */
+    fun rotate180(src: SjOcrRecInput): SjOcrRecInput {
+        val w = src.width
+        val h = src.height
+        if (w <= 0 || h <= 0) return src
+        val out = FloatArray(src.bgr.size)
+        for (y in 0 until h) {
+            val sy = h - 1 - y
+            for (x in 0 until w) {
+                val s = (sy * w + (w - 1 - x)) * 3
+                val d = (y * w + x) * 3
+                out[d] = src.bgr[s]
+                out[d + 1] = src.bgr[s + 1]
+                out[d + 2] = src.bgr[s + 2]
+            }
+        }
+        return SjOcrRecInput(out, w, h)
+    }
+
+    /** FloatArray 版双线性缩放（NHWC 三通道，取值区间原样保留）。 */
+    private fun resizeFloatNhwc(
+        src: FloatArray,
+        sw: Int,
+        sh: Int,
+        dw: Int,
+        dh: Int,
+    ): FloatArray {
+        val out = FloatArray(dw * dh * 3)
+        val sx = sw.toFloat() / dw
+        val sy = sh.toFloat() / dh
+        for (y in 0 until dh) {
+            val fy = ((y + 0.5f) * sy - 0.5f).coerceIn(0f, (sh - 1).toFloat())
+            val y0 = floor(fy).toInt().coerceIn(0, sh - 1)
+            val y1 = min(y0 + 1, sh - 1)
+            val wy = fy - y0
+            for (x in 0 until dw) {
+                val fx = ((x + 0.5f) * sx - 0.5f).coerceIn(0f, (sw - 1).toFloat())
+                val x0 = floor(fx).toInt().coerceIn(0, sw - 1)
+                val x1 = min(x0 + 1, sw - 1)
+                val wx = fx - x0
+                val w00 = (1 - wx) * (1 - wy)
+                val w10 = wx * (1 - wy)
+                val w01 = (1 - wx) * wy
+                val w11 = wx * wy
+                val a = (y0 * sw + x0) * 3
+                val b = (y0 * sw + x1) * 3
+                val c = (y1 * sw + x0) * 3
+                val d = (y1 * sw + x1) * 3
+                val o = (y * dw + x) * 3
+                for (k in 0 until 3) {
+                    out[o + k] = src[a + k] * w00 + src[b + k] * w10 + src[c + k] * w01 + src[d + k] * w11
+                }
+            }
+        }
+        return out
+    }
+
+    private const val CLS_HEIGHT = 48
+    private const val CLS_WIDTH = 175
 }

@@ -2,15 +2,16 @@
  * 闪净 —— 自有 OCR 引擎（1.8.2b M2）
  *
  * 使用 Paddle-Lite v2.13-rc（Apache-2.0）的公开 Java 绑定加载用户主动导入的
- * PaddleOCR .nb 模型（det.nb / rec.nb / cls.nb + keys.txt）：
+ * PaddleOCR .nb 模型（det.nb / rec.nb / keys.txt 必需，cls.nb 可选）：
  *   · 模型不打包进 APK，导入后解压到应用私有目录 ocr_models/<lang>/；
  *   · 默认关闭，导入后仍需用户在设置页选定模型并开启 OCR 证据；
+ *   · cls.nb 存在时才加载并启用 180° 方向纠正，缺失不影响 OCR 可用性；
  *   · 所有 JNI 调用串行化，切换模型先释放旧 predictor；
  *   · 整屏截图只在内存推理，不落盘、不上传。
  *
  * 预处理参数对齐 PaddleOCR 官方 deploy/android_demo：
  *   det max_side_len=960、32 对齐、mean={0.485,0.456,0.406}、scale=1/{0.229,0.224,0.225}；
- *   rec 高 48、宽动态 ≤320、mean=0.5、scale=2；BGR NHWC→NCHW。
+ *   rec 高 48、宽动态 ≤320、mean=0.5、scale=2；cls 3×48×175、mean=0.5、scale=2；BGR NHWC→NCHW。
  */
 package app.shanjing.vision
 
@@ -19,6 +20,7 @@ import android.net.Uri
 import com.baidu.paddle.lite.MobileConfig
 import com.baidu.paddle.lite.PaddlePredictor
 import com.baidu.paddle.lite.PowerMode
+import com.baidu.paddle.lite.Tensor
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipInputStream
@@ -36,18 +38,38 @@ object SjOcrEngine {
     private const val DET_MAX_SIDE = 960
     private const val REC_HEIGHT = 48
     private const val REC_MAX_WIDTH = 320
+    private const val CLS_HEIGHT = 48
+    private const val CLS_WIDTH = 175
     private const val MAX_ZIP_BYTES = 48L * 1024 * 1024
     private const val MAX_ENTRY_BYTES = 24L * 1024 * 1024
     private val DET_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
     private val DET_SCALE = floatArrayOf(1f / 0.229f, 1f / 0.224f, 1f / 0.225f)
     private val REC_MEAN = floatArrayOf(0.5f, 0.5f, 0.5f)
     private val REC_SCALE = floatArrayOf(2f, 2f, 2f)
-    private val REQUIRED = setOf("det.nb", "rec.nb", "cls.nb", "keys.txt")
+    private val CLS_MEAN = floatArrayOf(0.5f, 0.5f, 0.5f)
+    private val CLS_SCALE = floatArrayOf(2f, 2f, 2f)
+
+    /** 方向分类阈值：与 PaddleOCR use_angle_cls 的 cls_thresh=0.9 同口径。 */
+    private const val CLS_THRESHOLD = 0.9f
+    private const val CLS_FLIP_LABEL = 1
+
+    /**
+     * 模型包必备文件。
+     *
+     * cls.nb 不在这里：官方 ch_ppocr_mobile_v2.0 的 det/rec 组合就够跑通，
+     * 方向分类只是锦上添花（横屏/倒置文本）。要求它会让只有 det+rec 的模型包
+     * 直接判为「缺文件」，而推理链路本来就没用 cls。
+     */
+    private val REQUIRED = setOf("det.nb", "rec.nb", "keys.txt")
+
+    /** 可选文件：存在即加载，用于 180° 方向纠正。 */
+    private const val CLS_FILE = "cls.nb"
 
     @Volatile private var diagnostic = "未导入 OCR 模型"
 
     private var det: PaddlePredictor? = null
     private var rec: PaddlePredictor? = null
+    private var cls: PaddlePredictor? = null
     private var keys: List<String> = emptyList()
     private var loadedLang = ""
 
@@ -89,7 +111,7 @@ object SjOcrEngine {
                 while (entry != null) {
                     if (!entry.isDirectory) {
                         val name = entry.name.substringAfterLast('/')
-                        if (name in REQUIRED) {
+                        if (name in REQUIRED || name == CLS_FILE) {
                             if (name == "keys.txt") {
                                 val raw = zis.readBytes()
                                 total += raw.size
@@ -129,8 +151,9 @@ object SjOcrEngine {
                     entry = zis.nextEntry
                 }
             }
-            if (entries != REQUIRED) {
-                return "模型包缺少：${(REQUIRED - entries).joinToString("、")}"
+            val missing = REQUIRED - entries
+            if (missing.isNotEmpty()) {
+                return "模型包缺少：${missing.joinToString("、")}"
             }
             val target = File(modelsDir(), lang)
             val backup = File(modelsDir(), ".bak_${lang}_${System.currentTimeMillis()}")
@@ -144,7 +167,8 @@ object SjOcrEngine {
                 // 同一语言被重新导入，释放旧实例，下次识别时重载
                 releaseLocked()
             }
-            diagnostic = "已导入 $lang 模型（${entries.size} 个文件）"
+            val clsNote = if (CLS_FILE in entries) "，含方向纠正" else "，无 cls.nb（方向纠正关闭）"
+            diagnostic = "已导入 $lang 模型（${entries.size} 个文件$clsNote）"
             return "OK:$lang"
         } catch (t: Throwable) {
             diagnostic = "导入失败：${t.javaClass.simpleName}"
@@ -171,12 +195,21 @@ object SjOcrEngine {
         val newRec =
             runCatching { createPredictor(dir.resolve("rec.nb").absolutePath) }.getOrNull()
                 ?: return "识别模型加载失败（rec.nb）"
+        // cls.nb 可选：没有就少一路方向纠正，有但加载失败也不能拖垮 det/rec
+        val newCls =
+            if (dir.resolve(CLS_FILE).exists()) {
+                runCatching { createPredictor(dir.resolve(CLS_FILE).absolutePath) }.getOrNull()
+            } else {
+                null
+            }
         releaseLocked()
         det = newDet
         rec = newRec
+        cls = newCls
         keys = newKeys
         loadedLang = lang
-        diagnostic = "已加载 $lang OCR 模型 · ${newKeys.size} 字表"
+        val clsNote = if (newCls != null) " · 方向纠正开" else " · 无 cls.nb"
+        diagnostic = "已加载 $lang OCR 模型 · ${newKeys.size} 字表$clsNote"
         return "OK"
     }
 
@@ -206,12 +239,13 @@ object SjOcrEngine {
         // PaddlePredictor.clear() 为 protected，置空引用交给 finalize 释放 native 实例
         det = null
         rec = null
+        cls = null
         keys = emptyList()
         loadedLang = ""
     }
 
     /**
-     * 对一帧执行 det + rec。region 非空时只返回框中心落在区域内的行。
+     * 对一帧执行 det +（可选 cls）+ rec。region 非空时只返回框中心落在区域内的行。
      * 返回空列表表示未识别到文字；诊断信息可通过 diagnostic() 读取。
      */
     @Synchronized
@@ -225,6 +259,7 @@ object SjOcrEngine {
             diagnostic = "OCR 模型未加载"
             return emptyList()
         }
+        val clsPredictor = cls
         val start = System.currentTimeMillis()
         val detOut = inferDet(detPredictor, frame) ?: return emptyList()
         val (prob, dw, dh) = detOut
@@ -236,17 +271,87 @@ object SjOcrEngine {
         }
         val out = ArrayList<SjOcrLine>(min(boxes.size, 24))
         var covered = 0
+        var flipped = 0
         for (box in boxes.take(24)) {
             val crop = SjOcrPostProcess.cropQuadToBgr(frame.image, box.quad) ?: continue
-            val text = inferRec(recPredictor, crop) ?: continue
+            // 倒置文本（横屏手机倒拿、部分游戏 HUD）在这里翻回来；没 cls.nb 就跳过
+            val oriented =
+                if (clsPredictor != null && shouldRotate(clsPredictor, crop)) {
+                    flipped++
+                    SjOcrPostProcess.rotate180(crop)
+                } else {
+                    crop
+                }
+            val text = inferRec(recPredictor, oriented) ?: continue
             if (text.text.isEmpty()) continue
             val line = SjOcrLine(text.text, text.score, box.quad)
             covered++
             if (region != null && !region.containsQuad(box.quad, dw, dh)) continue
             out += line
         }
-        diagnostic = "OCR 识别 ${covered} 行 · ${System.currentTimeMillis() - start}ms"
+        val flipNote = if (flipped > 0) " · 翻转 $flipped 行" else ""
+        diagnostic = "OCR 识别 ${covered} 行$flipNote · ${System.currentTimeMillis() - start}ms"
         return out
+    }
+
+    /** cls 判定为倒置且置信度足够时才真正翻转，拿不准一律按原方向走。 */
+    private fun shouldRotate(
+        predictor: PaddlePredictor,
+        crop: SjOcrRecInput,
+    ): Boolean {
+        val (label, score) = inferCls(predictor, crop) ?: return false
+        return label == CLS_FLIP_LABEL && score >= CLS_THRESHOLD
+    }
+
+    /**
+     * 方向分类推理：输出 2 类概率 [正向, 倒置]。
+     * 先按模型自带的 H/W 填，填不进去再退回官方 3×48×175。
+     */
+    private fun inferCls(
+        predictor: PaddlePredictor,
+        crop: SjOcrRecInput,
+    ): Pair<Int, Float>? {
+        val input = predictor.getInput(0)
+        var h = CLS_HEIGHT
+        var w = CLS_WIDTH
+        runCatching {
+            val shape = input.shape()
+            if (shape.size >= 4) {
+                if (shape[2] > 0) h = shape[2].toInt()
+                if (shape[3] > 0) w = shape[3].toInt()
+            }
+        }
+        var ok = fillCls(input, crop, h, w)
+        if (!ok && (h != CLS_HEIGHT || w != CLS_WIDTH)) {
+            ok = fillCls(input, crop, CLS_HEIGHT, CLS_WIDTH)
+        }
+        if (!ok) {
+            diagnostic = "cls 输入填充失败"
+            return null
+        }
+        if (!predictor.run()) {
+            diagnostic = "cls 推理失败"
+            return null
+        }
+        val probs = runCatching { predictor.getOutput(0).floatData }.getOrNull()
+        if (probs == null || probs.isEmpty()) {
+            diagnostic = "cls 输出异常"
+            return null
+        }
+        var best = 0
+        for (i in probs.indices) if (probs[i] > probs[best]) best = i
+        return best to probs[best]
+    }
+
+    private fun fillCls(
+        input: Tensor,
+        crop: SjOcrRecInput,
+        h: Int,
+        w: Int,
+    ): Boolean {
+        val resized = SjOcrPostProcess.clsInput(crop, h, w)
+        val data = SjOcrPostProcess.normalizeBgrToNchw(resized, h * w, CLS_MEAN, CLS_SCALE)
+        return input.resize(longArrayOf(1, 3, h.toLong(), w.toLong())) && input.setData(data)
     }
 
     private fun inferDet(

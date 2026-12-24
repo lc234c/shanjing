@@ -87,6 +87,27 @@ data class SettingsStore(
     val fingerOnApps: List<String> = emptyList(),
 
     /**
+     * 视觉证据（找图 / 找色 / OCR）的全局默认：默认开。
+     *
+     * 1.8.2b 的像素通道是明鉴里的一条子路：它要抓屏，代价和功耗都远高于读节点树。
+     * 明鉴总开关（[defaultFingerOn] / fingerOffApps）管的是整条指法，这里只管「要不要
+     * 为这个应用截图比对像素」，关掉后指法规则照常跑，只是 `pixelEnabled` 的规则不再取帧。
+     * true = 没单独设置的应用都能用视觉证据（与 1.8.2b 上线时行为一致，零迁移）；
+     * false = 默认都不给，只有 [visionOnApps] 里的应用显式开。
+     */
+    val defaultVisionOn: Boolean = true,
+
+    /** 单应用关掉「视觉证据」的名单（显式关，覆盖全局默认）。 */
+    val visionOffApps: List<String> = emptyList(),
+
+    /**
+     * 单应用显式开「视觉证据」的名单（覆盖全局默认关）。
+     *
+     * 与 [visionOffApps] 互斥，同一应用只会在其中一个里。
+     */
+    val visionOnApps: List<String> = emptyList(),
+
+    /**
      * 每个应用的开屏习惯（自学习，纯本地）。键是包名。
      *
      * 引擎用它在"这个应用到底有没有开屏广告、广告来得多晚"上越来越准：
