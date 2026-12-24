@@ -63,7 +63,7 @@ data class SjRuleSpec(
     /** 用户备注，只用于展示 */
     val remark: String? = null,
     /**
-     * 1.8.0j 应用内指法分组 id：归属 SjFingerRuleGroup.id；空表示未分组。
+     * 1.8.0j 应用内指法分组 id：归属 SjFingerRuleGroup.id；空表示不归属分组（平铺显示）。
      * 分组只做归类与批量开关，匹配行为不变；旧规则缺字段自动取空串，行为不变。
      */
     val groupId: String = "",
@@ -147,6 +147,21 @@ data class SjRuleSpec(
 
     val hasNegativeEvidence: Boolean
         get() = !excludeText.isNullOrEmpty() || !excludeId.isNullOrEmpty() || !excludeDesc.isNullOrEmpty()
+
+    /**
+     * 1.8.0p：按规则自身字段预告身份强度，与 SjMatcher 的强/弱身份口径一致。
+     * 不跑节点树，供任务组步骤编辑器与诊断页提示「弱指纹」，不改变匹配判定。
+     */
+    val fingerprintStrength: SjStrength
+        get() =
+            when {
+                !resId.isNullOrEmpty() ||
+                    (textType == TEXT_EXACT && !text.isNullOrEmpty()) ||
+                    (!contentDescription.isNullOrEmpty() && !className.isNullOrEmpty()) -> SjStrength.STRONG
+                !text.isNullOrEmpty() || !className.isNullOrEmpty() || !contentDescription.isNullOrEmpty() ->
+                    SjStrength.WEAK
+                else -> SjStrength.NONE
+            }
 
     /** 一行摘要，列表里显示 */
     fun summary(): String {

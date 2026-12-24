@@ -102,6 +102,10 @@ data class SjMatchDetail(
     val scanned: Int,
     val evidence: List<SjEvidenceLine>,
     val reason: String,
+    /** 1.8.0p：匹配来源通道，rule=单条指法，group=任务组步骤。 */
+    val channel: String = "rule",
+    /** 1.8.0p：任务组步骤序号（1 起）；单条指法为 0。 */
+    val stepNo: Int = 0,
 )
 
 /** 单节点评估：在旧字段基础上补结构化明细，供可观测性使用。 */
@@ -174,6 +178,45 @@ object SjMatcher {
         onDetail: ((SjMatchDetail) -> Unit)? = null,
         appId: String = "",
         activityName: String? = null,
+    ): SjMatch<N>? =
+        findIn(
+            spec = spec,
+            nodes = collectNodes(root, adapter),
+            adapter = adapter,
+            screen = screen,
+            onMiss = onMiss,
+            onDetail = onDetail,
+            appId = appId,
+            activityName = activityName,
+        )
+
+    /**
+     * 一次取树，供同一帧的多条规则共享，避免每条规则各做一次 600 节点的跨进程遍历。
+     * 取树顺序（root + 深度优先后代）与预算 [NODE_BUDGET] 和原 [find] 完全一致。
+     */
+    fun <N : Any> collectNodes(root: N, adapter: SjNodeAdapter<N>): List<N> {
+        val nodes = ArrayList<N>(NODE_BUDGET)
+        nodes.add(root)
+        for (node in adapter.getDescendants(root)) {
+            if (nodes.size >= NODE_BUDGET) break
+            nodes.add(node)
+        }
+        return nodes
+    }
+
+    /**
+     * 在已取好的节点表里匹配，语义与 [find] 逐项等价。
+     * 命中时取面积最小的同分节点；[onDetail] / [onMiss] 的触发条件也不变。
+     */
+    fun <N : Any> findIn(
+        spec: SjRuleSpec,
+        nodes: List<N>,
+        adapter: SjNodeAdapter<N>,
+        screen: SjScreen,
+        onMiss: ((String) -> Unit)? = null,
+        onDetail: ((SjMatchDetail) -> Unit)? = null,
+        appId: String = "",
+        activityName: String? = null,
     ): SjMatch<N>? {
         val regex =
             if (spec.textType == SjRuleSpec.TEXT_REGEX && !spec.text.isNullOrEmpty()) {
@@ -235,8 +278,7 @@ object SjMatcher {
             }
         }
 
-        consider(root)
-        for (node in adapter.getDescendants(root)) {
+        for (node in nodes) {
             if (visited >= NODE_BUDGET) break
             consider(node)
         }

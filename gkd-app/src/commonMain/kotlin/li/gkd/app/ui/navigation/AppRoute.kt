@@ -63,7 +63,7 @@ data object BlockA11ySetupRoute : AppRoute {
 /** 认词的应用名单：哪些应用参与认词（与 GKD 的屏蔽名单无关） */
 @Serializable data object KeywordAppRoute : AppRoute
 
-/** 应用策略：每个应用选双引擎 / 仅认词 / 仅规则 / 禁用 */
+/** 应用策略：每个应用按词捕 / 明鉴 / GKD 三路独立开关设置（底层兼容四态） */
 @Serializable data object PolicyRoute : AppRoute
 
 /** 诊断日志：词捕最近做了什么决策 */
@@ -83,6 +83,9 @@ data object BlockA11ySetupRoute : AppRoute {
 
 /** 明鉴引擎调试面板：最近匹配明细 + 按应用分数门槛（1.8.0 可观测性） */
 @Serializable data object SjDebugRoute : AppRoute
+
+/** 1.8.0s 手势连点：独立纯坐标回放模块，不并入三路识别统计 */
+@Serializable data object SjGestureListRoute : AppRoute
 
 /**
  * 任务组编辑器。payload 为空=新建，否则是组的 JSON（含若干步骤规则）。

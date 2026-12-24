@@ -18,6 +18,7 @@ import li.gkd.app.ui.home.SjRuleGroupEditorPage
 import li.gkd.app.ui.home.SjAppRulesPage
 import li.gkd.app.ui.home.SjRuleListPage
 import li.gkd.app.ui.home.SjDebugPage
+import li.gkd.app.ui.home.SjGesturePage
 import li.gkd.app.ui.home.SelectorToolboxPage
 import li.gkd.app.ui.home.NotificationTextPage
 import li.gkd.app.ui.home.subsManageRoutePage
@@ -75,6 +76,7 @@ fun GkAppNavigation() {
                 GkdHandRulesRoute -> GkdHandRulesPage()
                 SjRuleListRoute -> SjRuleListPage()
                 SjDebugRoute -> SjDebugPage()
+                SjGestureListRoute -> SjGesturePage()
                 SelectorToolboxRoute -> SelectorToolboxPage()
                 is SjAppRulesRoute -> SjAppRulesPage(route)
                 SubsManageRoute -> subsManageRoutePage()

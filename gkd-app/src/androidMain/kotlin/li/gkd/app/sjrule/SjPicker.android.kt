@@ -7,7 +7,7 @@
  *   2. 切到目标应用、停在广告页（可以自由滚动），点小圆钮
  *   3. 整个界面被框出来，点哪个按钮就选中哪个
  *   4. 底部弹出一张卡：这个按钮靠什么认出来、有多稳、选错了怎么改
- *   5. 点「添加一指」→ 保存 → 卡片变成成功态，可以接着选下一个
+ *   5. 点「添加指法」→ 保存 → 卡片变成成功态，可以接着选下一个
  *
  * 三处设计针对的是「不懂自己在干什么」这个真问题：
  *
@@ -750,7 +750,9 @@ private class PickerOverlay(
         }
         confirmBtn.apply {
             text =
-                if (replaceOriginal == null) "添加一指" else "替换一指"
+                if (capture != null) "回填步骤"
+                else if (replaceOriginal == null) "添加指法"
+                else "替换指法"
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -1034,7 +1036,9 @@ private class PickerOverlay(
             saving = false
             confirmBtn.isEnabled = true
             confirmBtn.text =
-                if (capture != null) "回填步骤" else if (replaceOriginal == null) "添加一指" else "替换一指"
+                if (capture != null) "回填步骤"
+                else if (replaceOriginal == null) "添加指法"
+                else "替换指法"
             if (errors.isEmpty()) {
                 showDone(picked)
             } else {
@@ -1062,7 +1066,7 @@ private class PickerOverlay(
             TextView(svc).apply {
                 text =
                     "${picked.title} · 只在 ${fg.appId} 生效\n" +
-                        "下次这个应用出现同样的按钮，一指会替你点它。"
+                        "下次这个应用出现同样的按钮，这条指法会替你点它。"
                 textSize = 13f
                 setTextColor(TEXT_SUB)
                 setLineSpacing(svc.dp(4).toFloat(), 1f)

@@ -18,7 +18,8 @@
  * 不搬的字段（策略枢纽，仍留在 GKD SettingsStore）：
  *   appPolicy / defaultAppPolicy / keywordAppMode / keywordWhitelistOnly /
  *   keywordWhitelist / keywordOffApps —— 这六项是「一词与 GKD 订阅如何分工」
- *   的四态策略，AppPolicies 把它们当整体读写，物理上属于策略层而非词捕数据。
+ *   的兼容四态策略（界面为三路独立开关），AppPolicies 把它们当整体读写，
+ *   物理上属于策略层而非词捕数据。
  *
  * 一次性迁移：首次加载时若本文件不存在，从 SettingsRepository 读旧值写入新文件，
  * 并落一个迁移标记。之后即使旧字段被清空，也不会再读回来。序列化失败时把损坏
@@ -40,6 +41,10 @@ import li.gkd.app.settings.SettingsRepository
 import li.gkd.app.settings.SplashHabit
 import li.gkd.app.storage.appStorage
 
+/** 用户标记过「点错了」的落点（屏幕像素，90px 内视为同一处）。 */
+@Serializable
+data class WrongSpot(val x: Int, val y: Int)
+
 /** 词捕的纯数据快照。默认值与旧 SettingsStore 字段逐一对齐。 */
 @Serializable
 data class SjKeywordData(
@@ -49,6 +54,8 @@ data class SjKeywordData(
     val scanProfile: String = ScanProfile.DEFAULT,
     val splashHabits: Map<String, SplashHabit> = emptyMap(),
     val keywordClickMode: Map<String, String> = emptyMap(),
+    /** 1.8.0o 误点反馈：每个应用最多记 8 个不再点的落点；旧 JSON 缺字段取空表。 */
+    val wrongSpots: Map<String, List<WrongSpot>> = emptyMap(),
 )
 
 object SjKeywordStore {
@@ -130,4 +137,47 @@ object SjKeywordStore {
     }
 
     fun habitOf(appId: String): SplashHabit = snapshot().splashHabits[appId] ?: SplashHabit()
+
+    // ------------------------------------------------------------------ 1.8.0o 诊断闭环
+
+    /** 一键补自定义词。返回非空错误原因表示未加入。 */
+    fun addCustomWord(word: String): String? {
+        val trimmed = word.trim()
+        if (trimmed.length !in 2..10) return "自定义词要 2~10 个字"
+        val current = snapshot()
+        val items = current.keywordItems
+        if (items.size >= 6) return "自定义词已达上限 6 个，先删掉一个再加"
+        if (items.any { it.text.equals(trimmed, ignoreCase = true) }) return "这个词已经有了"
+        setItems(items + KeywordItem(trimmed))
+        return null
+    }
+
+    /** 用户标记「这一下点错了」：记住落点并反写习惯画像，打破 noAd 僵化。 */
+    fun noteWrongClick(appId: String, x: Int, y: Int) {
+        if (appId.isBlank() || x < 0 || y < 0) return
+        val current = snapshot()
+        val old = current.wrongSpots[appId].orEmpty()
+        val near = old.any { kotlin.math.abs(it.x - x) <= 90 && kotlin.math.abs(it.y - y) <= 90 }
+        val spots = if (near) old else (old + WrongSpot(x, y)).takeLast(8)
+        updateHabit(appId) { it.copy(falseHits = it.falseHits + 1, misses = 0) }
+        val latest = snapshot()
+        persist(latest.copy(wrongSpots = latest.wrongSpots + (appId to spots)))
+    }
+
+    /** 这个落点是否已被用户标记过「点错了」。 */
+    fun isWrongSpot(appId: String, x: Int, y: Int): Boolean =
+        snapshot().wrongSpots[appId].orEmpty()
+            .any { kotlin.math.abs(it.x - x) <= 90 && kotlin.math.abs(it.y - y) <= 90 }
+
+    /** 重置某个应用的开屏习惯与误点落点，让它重新学习。 */
+    fun resetHabit(appId: String) {
+        val current = snapshot()
+        persist(
+            current.copy(
+                splashHabits = current.splashHabits - appId,
+                wrongSpots = current.wrongSpots - appId,
+                keywordClickMode = current.keywordClickMode - appId,
+            )
+        )
+    }
 }

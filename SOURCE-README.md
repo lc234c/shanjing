@@ -41,8 +41,8 @@
 | `androidMain/.../keyword/KeywordSkipEngine.kt` | **新增**：词捕引擎核心。词捕用系统文本索引找「跳过」；含整页否决、倒计时递减确认（1.4.9）、时间闸、点后复查，以及按应用开屏习惯（SplashHabit）自适应的补探窗口。 |
 | `commonMain/.../keyword/` | **新增**：词表与激活（`KeywordActivation` / `KeywordSubscription`）、诊断数据结构（`SkipDiag`），平台侧诊断落盘（`AndroidDiagStore`）。 |
 | `androidMain/.../matching/SkipDispatcher.kt`、`CrossRuleDedup.kt` | **新增**：双通道唯一点击出口；跨通道去重（700ms / 90px / 同界面），同通道零等待。 |
-| `commonMain/.../sjrule/`（11 个）+ 平台实现 3 个 | **新增**：自定义规则体系。`SjMatcher` 为证据分级匹配器（强/弱身份 + 几何），`SjRuleCompiler` 把自定义规则双向编译成 GKD `RawAppRule` 以继承上游的计数/冷却/记录，另有 `SjRuleStore` / `SjRuleCodec` / `SjRuleSpec` / `SjSeedRules` / `SjPickQuality` 等。 |
-| `commonMain/.../settings/SettingsStore.kt`、`AppPolicies.kt` | **扩展**：四态应用策略（双引擎叠加 / 词捕引擎 / GKD 引擎 / 禁用）、单应用词捕开关、开屏习惯档案 `SplashHabit`。 |
+| `commonMain/.../sjrule/`（11 个）+ 平台实现 3 个 | **新增**：自有明鉴匹配体系。`SjMatcher` 为证据分级匹配器（强/弱身份 + 几何），另有 `SjRuleSpec` / `SjRuleCodec` / `SjPickQuality` / `SjCapture` / `SjPickerLauncher` 等；1.8.0m 清理了早期「一指写进本地订阅」时期的 `SjRuleCompiler` / `SjRuleStore` / `SjSeedRules`，手写规则组读写改由 `commonMain/.../rule/LocalHandGroups.kt` 承担。 |
+| `commonMain/.../settings/SettingsStore.kt`、`AppPolicies.kt` | **扩展**：三路独立应用策略（词捕 / 明鉴 / GKD，底层兼容四态）、单应用词捕开关、开屏习惯档案 `SplashHabit`。 |
 | `commonMain/.../ui/home/` | 全新首页与通道页：`DashboardPage` / `HomePage` / `KeywordPage` / `PolicyPage` / `DiagPage`，以及一指规则页 `SjRuleListPage` / `SjRuleEditorPage` / `SjAppRulesPage`。 |
 | `commonMain/.../ui/settings/AboutPage.kt`、`WorkModePage.kt` | 重写：关于页（注明上游参考与 GPL 许可）、工作模式页。 |
 | `commonMain/.../ui/icon/ChannelIcons.kt`、`ui/component/SjChip.kt` | 新增：双通道图标与词捕引擎组件。 |

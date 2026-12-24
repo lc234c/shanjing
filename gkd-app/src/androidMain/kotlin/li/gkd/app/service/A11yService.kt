@@ -101,6 +101,14 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
         // 只让当前登记的那个跑：否则同一屏被扫两遍、同一个按钮被点两下。
         val owner = instance
         if (owner != null && owner !== this) return
+        // 息屏时立即停掉纯坐标回放，清游标，解锁后不自动续跑。
+        // 必须先于 sjGestureIsRunning 提前返回检查，否则回放期间息屏事件会被直接吞掉。
+        if (!li.gkd.app.matching.input.isInteractive) {
+            app.shanjing.gesture.SjGestureRuntime.onScreenOff()
+        }
+        // 1.8.1d 手势连点真正回放期间才暂停另外三路，避免同一屏两路抢点击；
+        // 总开关关闭或回放协程不活跃 / 卡死时立即放行，不吞掉三路事件。
+        if (app.shanjing.gesture.sjGestureIsRunning()) return
         if (connected) matchHost.onA11yEvent(event)
         // 词捕引擎：读无障碍语义树，不截图不联网，自有通道；不经过 GKD 引擎规则管线
         if (event != null) {
@@ -257,6 +265,7 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
     }
 
     override fun onDestroy() {
+        app.shanjing.gesture.SjGestureOverlayController.hide()
         lifecycleHooks.dispatchDestroyed()
         super.onDestroy()
         if (connected) {

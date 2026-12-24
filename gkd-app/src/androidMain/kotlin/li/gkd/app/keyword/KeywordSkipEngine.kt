@@ -285,6 +285,11 @@ object KeywordSkipEngine {
 
     private var lastActionAt = 0L
 
+    /** 词捕最近一次真正点下跳过按钮的墙上时间，供任务组协同让路（只读，无 IPC） */
+    @Volatile private var lastClickedWallAt = 0L
+
+    fun lastClickedWallAt(): Long = lastClickedWallAt
+
     /**
      * 刚刚点过的那个按钮（文字 + 位置）。
      *
@@ -551,6 +556,13 @@ object KeywordSkipEngine {
                     r
                 }
                 .getOrNull()
+        val cx = markRect?.centerX() ?: -1
+        val cy = markRect?.centerY() ?: -1
+        // 误点反馈：用户标记过这个落点就不再点，避免反复踩同一个坑
+        if (cx >= 0 && cy >= 0 && SjKeywordStore.isWrongSpot(appId, cx, cy)) {
+            diag(now, appId, activityId, "wrong-spot", label, detail = "这个落点被标记过点错，不点", x = cx, y = cy)
+            return
+        }
 
         val mode = kw().keywordClickMode[appId]
         var usedMode: String? = null
@@ -587,7 +599,8 @@ object KeywordSkipEngine {
         missAt = 0L
         missRootSig = ""
 
-        diag(lastActionAt, appId, activityId, "clicked", label, appliedMode)
+        lastClickedWallAt = System.currentTimeMillis()
+        diag(lastActionAt, appId, activityId, "clicked", label, appliedMode, x = cx, y = cy)
         // 点了不代表跳过了。先不记账、不弹提示 —— 等 450ms 复查确认真的过去了才算数。
         // 以前是动作发出就 +1，一屏点四下就会虚增四次。
         if (appliedMode != null) {
@@ -712,9 +725,11 @@ object KeywordSkipEngine {
         word: String? = null,
         mode: String? = null,
         detail: String? = null,
+        x: Int = -1,
+        y: Int = -1,
     ) {
         runCatching {
-            SkipDiag.record(now, diagTime(), appId, activityId, stage, word, mode, detail)
+            SkipDiag.record(now, diagTime(), appId, activityId, stage, word, mode, detail, x, y)
         }
     }
 
@@ -1607,7 +1622,7 @@ object KeywordSkipEngine {
     /**
      * 这个应用的认词通道是否打开。
      *
-     * 判定收敛到 [AppPolicies]：它把「应用策略」页的四态和旧的
+     * 判定收敛到 [AppPolicies]：它把「应用策略」页的三路开关（底层四态）和旧的
      * keywordAppMode / keywordWhitelistOnly 统一成一次判断。
      * 不参与的应用在这里就返回 —— 不进 locateTarget、不排补探，
      * 这是整条链路上最省的一刀。

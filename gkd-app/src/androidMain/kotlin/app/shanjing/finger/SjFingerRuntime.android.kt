@@ -8,7 +8,7 @@
  *
  * 从 GKD 引擎继承来的行为在这里逐档复刻：
  *   · 归属：包名不符一律不参与；页面收紧时 Activity 必须匹配。
- *   · 4 种 doType：点击 / 返回 / 长按 / 坐标点击（坐标走 dispatchGesture）。
+ *   · 4 种 doType：点击 / 返回 / 长按 / 坐标点击（坐标走 dispatchGesture，等回调完成再推进）。
  *   · 4 种 mechanismType：
  *       - 只匹配不点：仅记账，不碰屏幕，也不消耗次数；
  *       - 每个界面：换界面 (activity) 计数清零，每界面各点 N 次；
@@ -23,15 +23,19 @@
 package app.shanjing.finger
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.view.accessibility.AccessibilityNodeInfo
+import app.shanjing.keyword.SjKeywordStore
 import app.shanjing.runtime.appScope
 import app.shanjing.runtime.launchLogged
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import li.gkd.app.data.publicBounds
+import li.gkd.app.keyword.KeywordSkipEngine
 import li.gkd.app.matching.AndroidAutomationSessions
 import li.gkd.app.matching.SkipDispatcher
+import li.gkd.app.matching.input.isInteractive
 import li.gkd.app.record.ActionRecordInput
 import li.gkd.app.record.RuntimeRecordRepository
 import li.gkd.app.settings.AppPolicies
@@ -50,6 +54,33 @@ private data class RuleState(
     var lastActionAt: Long = 0L, // 上次动作时间（冷却）
 )
 
+/**
+ * 规则自身的稳定标识：只取指纹，不取几何与动作。
+ *
+ * 几何和动作是"怎么点"，调整它们不该让这条规则变成另一条；
+ * 指纹变了才是另一条规则。FNV-1a 算法保持原样，避免内存计数 key 变化。
+ */
+private fun stableRuleKey(spec: SjRuleSpec): Int {
+    val seed =
+        buildString {
+            append(spec.activityName.orEmpty())
+            append('|')
+            append(spec.className.orEmpty())
+            append('|')
+            append(spec.text.orEmpty())
+            append('|')
+            append(spec.resId.orEmpty())
+            append('|')
+            append(spec.contentDescription.orEmpty())
+        }
+    var hash = -2128831035
+    for (char in seed) {
+        hash = hash xor char.code
+        hash *= 16777619
+    }
+    return hash and 0x7FFFFFFF
+}
+
 object SjFingerRuntime {
     private val loaded = AtomicBoolean(false)
     private val states = mutableMapOf<Int, RuleState>()
@@ -66,6 +97,57 @@ object SjFingerRuntime {
 
     /** 同屏内两次点击最小间隔（跨规则去重之外的兜底） */
     private const val COOLDOWN_MS = 500L
+
+    // ---- 1.8.0o 性能：规则按应用预分组 + 内容事件节流 + 帧内一次取树 + 未命中缓存 ----
+    /** 密集内容变化事件的最小间隔；窗口/Activity 切换由 key 变化立即放行 */
+    private const val CONTENT_GAP_MS = 120L
+
+    /** 同一页面「全部指法未命中」的结论缓存时长 */
+    private const val MISS_CACHE_MS = 400L
+
+    /** 1.8.0p：任务组同一步同页面指纹连续未中的轻量节流，只挡未中不挡命中/步骤推进 */
+    private const val GROUP_MISS_GAP_MS = 150L
+
+    // ---- 1.8.0r：手势完成回调 + 息屏停机（对齐上游 A11yGestures.awaitGesture 口径）----
+    /** 极少数机型/时机回调不来时的兜底等待上限，超时按已完成放行，避免整轮挂死 */
+    private const val GESTURE_WAIT_TIMEOUT_MS = 900L
+
+    /** 已提交、尚未收到完成/取消回调的 dispatchGesture 是否存在 */
+    @Volatile private var gestureInFlight = false
+
+    /** 最近一次手势提交时间，配合超时兜底 */
+    private var gestureSubmitAt = 0L
+
+    private var indexedData: Any? = null
+    private var indexedRules: List<SjRuleSpec>? = null
+    private val rulesByApp = HashMap<String, List<SjRuleSpec>>()
+    private var lastScanAt = 0L
+    private var lastScanKey = ""
+    private var missKey = ""
+    private var missAt = 0L
+    private var missRootSig = ""
+
+    /** 页面指纹：类名 + 直接子节点数，两次属性读取即可跟上白屏→广告的过渡 */
+    private fun rootSig(root: AccessibilityNodeInfo): String =
+        "${root.className?.toString().orEmpty()}|${runCatching { root.childCount }.getOrDefault(0)}"
+
+    /** 规则快照变化时重建按包名索引；未变化时零分配复用 */
+    private fun indexOf(data: Any?, rules: List<SjRuleSpec>): HashMap<String, List<SjRuleSpec>> {
+        if (indexedData !== data || indexedRules !== rules) {
+            rulesByApp.clear()
+            for (spec in rules) {
+                if (spec.packageName.isEmpty() || !spec.status) continue
+                val pkg = spec.packageName
+                val prev = rulesByApp[pkg]
+                rulesByApp[pkg] = if (prev == null) listOf(spec) else prev + spec
+            }
+            indexedData = data
+            indexedRules = rules
+            missKey = ""
+            missAt = 0L
+        }
+        return rulesByApp
+    }
 
     // ---- 1.8.0 可观测性：匹配明细写入 commonMain 的 SjMatchLog，供调试面板读取 ----
     private fun recordDetail(detail: SjMatchDetail) = SjMatchLog.record(detail)
@@ -98,6 +180,9 @@ object SjFingerRuntime {
         var prevText: String = "",
         /** 上一步命中节点的描述，供后续步骤用 {prevDesc} 占位符引用。 */
         var prevDesc: String = "",
+        /** 1.8.0p：当前步骤最近一次未命中的页面指纹与时间，150ms 内同指纹不重复扫树。 */
+        var lastMissSig: String = "",
+        var lastMissAt: Long = 0L,
     )
 
     /** 启动时加载 Store（幂等，可 suspend 由 App 初始化链调用）。 */
@@ -126,8 +211,27 @@ object SjFingerRuntime {
      */
     fun onA11yEvent(service: AccessibilityService) {
         if (!enabled()) return
+        val now = System.currentTimeMillis()
+
+        // 1.8.0r 息屏停机：息屏期间不取树、不推进任务组、不点屏；
+        // 清掉在途任务组，避免解锁后接着旧步骤误点。
+        // isInteractive 由上游 initScreenEvents() 的息屏/解锁广播维护，并已按 PowerManager 校正。
+        if (!isInteractive) {
+            activeRun = null
+            return
+        }
+
+        // 1.8.0r 手势在途等待：dispatchGesture 是异步的，等系统回调确认完成/取消后再处理下一帧，
+        // 避免手势叠加和任务组步骤按固定 stepDelayMs 盲推进导致错位。
+        // 回调不来时按 GESTURE_WAIT_TIMEOUT_MS 超时放行（与上游 awaitGesture 同口径）。
+        if (gestureInFlight) {
+            if (now - gestureSubmitAt < GESTURE_WAIT_TIMEOUT_MS) return
+            gestureInFlight = false
+        }
+
+        val data = SjFingerStore.snapshot()
+        val groups = data.groups
         val rules = SjFingerStore.rules()
-        val groups = SjFingerStore.groups()
 
         val root = AndroidAutomationSessions.getRoot() ?: return
         val top = li.gkd.app.matching.input.currentTopActivity
@@ -148,40 +252,55 @@ object SjFingerRuntime {
         val metrics = service.resources.displayMetrics
         val screen = SjScreen(metrics.widthPixels, metrics.heightPixels)
         val adapter = FingerNodeAdapter()
-        val now = System.currentTimeMillis()
 
         // 任务组优先：仅在「有组正在执行」或「本次触发了某个组」时消费事件；
-        // 否则照常跑单条规则，两套功能互不饿死。
+        // 否则照常跑单条规则，两套功能互不饿死。任务组路径不做节流，保证步骤推进及时。
         if (activeRun != null || groups.isNotEmpty()) {
             if (onGroupEvent(service, groups, root, adapter, screen, packageName, activityName, now)) {
                 return
             }
         }
-        if (rules.isEmpty()) return
 
-        for (spec in rules) {
-            if (!spec.status) continue
-            // 归属先行
-            if (spec.packageName != packageName) continue
+        val index = indexOf(data, rules)
+        val candidates = index[packageName].orEmpty()
+        if (candidates.isEmpty()) return
+
+        val key = "$packageName|${activityName.orEmpty()}"
+        val sig = rootSig(root)
+        // L1 事件节流：同一应用同一界面密集内容变化，120ms 内只跑一轮；
+        // 换应用 / 换 Activity 时 key 变化，立即放行。
+        if (key == lastScanKey && now - lastScanAt < CONTENT_GAP_MS) return
+        // L3 未命中缓存：页面指纹没变、400ms 内已确认全部指法未命中，跳过整轮。
+        // 只挡「未命中」；一旦有命中、发出动作或规则变更即失效，绝不跨帧复用节点对象。
+        if (key == missKey && sig == missRootSig && now - missAt < MISS_CACHE_MS) return
+        lastScanKey = key
+        lastScanAt = now
+
+        // L2 帧内一次取树：N 条指法共用同一份节点表，省掉 N-1 次跨进程遍历
+        val frameNodes = SjMatcher.collectNodes(root, adapter)
+        var anyHit = false
+        for (spec in candidates) {
+            // 归属先行：activity 收紧时参与，留空则整个应用都参与
             if (!spec.activityName.isNullOrBlank() && spec.activityName != activityName) continue
 
             // 阈值自适应：应用级门槛与规则自身门槛取高者
             val effectiveSpec = withAppThreshold(spec, packageName)
             val match =
-                SjMatcher.find(
+                SjMatcher.findIn(
                     spec = effectiveSpec,
-                    root = root,
+                    nodes = frameNodes,
                     adapter = adapter,
                     screen = screen,
                     onDetail = { recordDetail(it) },
                     appId = packageName,
                     activityName = activityName,
                 ) ?: continue
+            anyHit = true
             val node = match.node
-            val key = li.gkd.app.sjrule.SjRuleCompiler.stableRuleKey(spec)
+            val ruleKey = stableRuleKey(spec)
 
             // 机制计数：判断这一条此刻是否还允许触发
-            val state = states.getOrPut(key) { RuleState() }
+            val state = states.getOrPut(ruleKey) { RuleState() }
             val scope = scopeOf(spec, packageName, activityName)
             if (state.scopeKey != scope) {
                 state.scopeKey = scope
@@ -210,11 +329,19 @@ object SjFingerRuntime {
                 state.lastActionAt = now
                 lastFingerprint = fp
                 lastActionAt = now
+                // 动作已发出：未命中缓存作废，下一帧重新看页面
+                missKey = ""
+                missAt = 0L
                 // 只匹配不点档不写动作记录之外，其余都记；记账本身与 GKD 一致
                 if (spec.mechanismType != SjRuleSpec.MECHANISM_PROPERTY) {
                     writeRecord(packageName, activityName)
                 }
             }
+        }
+        if (!anyHit) {
+            missKey = key
+            missAt = now
+            missRootSig = sig
         }
     }
 
@@ -261,13 +388,25 @@ object SjFingerRuntime {
                 group.trigger and SjGroupTrigger.INTERVAL != 0 &&
                     now - (groupLastRunAt[group.id] ?: 0L) >= group.intervalMs
             if (triggerEnter || triggerInterval) {
-                // 启动延迟：先让词捕 / GKD 把开屏广告跳完（默认 2 秒），
+                // 启动延迟：按这个词捕已学到的开屏习惯动态调整，
                 // 期间状态机挂起但不超时，到点后才开始找第 1 步。
+                val delay = effectiveStartDelay(group, packageName)
+                var readyAt = now + delay
+                // 词捕刚刚点过跳过：让开屏跳转落定，避免拿过渡中的树误匹配
+                val yieldToKeyword = now - KeywordSkipEngine.lastClickedWallAt() < 700L
+                if (yieldToKeyword) readyAt += 300L
+                SjGroupRunLog.record(
+                    appId = packageName,
+                    groupName = group.name,
+                    stage = "start",
+                    stepCount = group.steps.size,
+                    detail = "起步延迟 ${delay}ms" + (if (yieldToKeyword) " · 词捕让路 +300ms" else ""),
+                )
                 activeRun =
                     GroupRunState(
                         group = group,
-                        stepEnterAt = now + group.startDelayMs,
-                        readyAt = now + group.startDelayMs,
+                        stepEnterAt = readyAt,
+                        readyAt = readyAt,
                         appId = packageName,
                     )
                 // 启动这一帧不推进，等下一个事件，避免刚进页面节点还没稳就点。
@@ -275,6 +414,21 @@ object SjFingerRuntime {
             }
         }
         return false
+    }
+
+    /**
+     * 任务组启动延迟（三路协同）：读词捕自学习画像，不改组配置、旧数据零迁移。
+     *   · 学会「没有开屏广告」：最多等 300ms，进应用即跑签到；
+     *   · 学会「广告来得晚」：至少等 命中延迟 + 300ms，等广告跳完再起步；
+     *   · 其余：沿用组自身 startDelayMs（默认 2 秒）。
+     */
+    private fun effectiveStartDelay(group: SjFingerGroup, appId: String): Long {
+        val habit = SjKeywordStore.habitOf(appId)
+        return when {
+            habit.noAd -> minOf(group.startDelayMs, 300L)
+            habit.isLate -> maxOf(group.startDelayMs, habit.minHitDelayMs + 300L)
+            else -> group.startDelayMs
+        }
     }
 
     /** 推进当前组一步。 */
@@ -312,22 +466,37 @@ object SjFingerRuntime {
 
         // ③ 在目标页上找节点。匹配不到同样继续等，超过 pageWaitTimeoutMs 按失败档位处理。
         //    数据传递：把上一步命中的文字/描述填进本步的 {prevText}/{prevDesc} 占位符。
+        //    1.8.0p 轻量节流：同一步、同页面指纹 150ms 内的连续未中不取树、不扫节点、不写明细；
+        //    超时判定与命中路径每帧照常，rootSig 变化立即放行。
         val effectiveStep = resolveStep(step, run, adapter)
+        val sig = rootSig(root)
+        val inMissWindow = sig == run.lastMissSig && now - run.lastMissAt < GROUP_MISS_GAP_MS
+        val stepNo = run.stepIndex + 1
         val match =
-            SjMatcher.find(
-                spec = withAppThreshold(effectiveStep, run.appId),
-                root = root,
-                adapter = adapter,
-                screen = screen,
-                onDetail = { recordDetail(it) },
-                appId = run.appId,
-                activityName = activityName,
-            ) ?: run {
-                if (now - run.stepEnterAt > group.pageWaitTimeoutMs) {
-                    handleStepFailure(run, now, if (run.retries == 0) "等待页面/匹配超时" else "重试仍失败")
-                }
-                return
+            if (inMissWindow) {
+                null
+            } else {
+                SjMatcher.find(
+                    spec = withAppThreshold(effectiveStep, run.appId),
+                    root = root,
+                    adapter = adapter,
+                    screen = screen,
+                    onDetail = { recordDetail(it.copy(channel = "group", stepNo = stepNo)) },
+                    appId = run.appId,
+                    activityName = activityName,
+                )
             }
+        if (match == null) {
+            run.lastMissSig = sig
+            run.lastMissAt = now
+            if (now - run.stepEnterAt > group.pageWaitTimeoutMs) {
+                handleStepFailure(run, now, if (run.retries == 0) "等待页面/匹配超时" else "重试仍失败")
+            }
+            return
+        }
+        // 命中后清掉未中节流窗口，确保下一步（或本步后续帧）立即按真实节点判定
+        run.lastMissSig = ""
+        run.lastMissAt = 0L
         val node = match.node
         // 命中后记录文字/描述，供下一步引用（用 anchor：真正匹配上的那个节点）
         run.prevText = adapter.strValue(match.anchor, "text") ?: ""
@@ -340,6 +509,15 @@ object SjFingerRuntime {
 
         val isLast = run.stepIndex >= group.steps.lastIndex
         invokeAction(step, node, service, x, y)
+        val hitText = run.prevText.ifEmpty { run.prevDesc }
+        SjGroupRunLog.record(
+            appId = run.appId,
+            groupName = group.name,
+            stage = "step",
+            step = stepNo,
+            stepCount = group.steps.size,
+            detail = if (hitText.isEmpty()) step.doTypeText else "${step.doTypeText} · $hitText",
+        )
         if (isLast) {
             finishRun(run, now)
         } else {
@@ -351,11 +529,18 @@ object SjFingerRuntime {
 
     /** 某一步失败：按组的失败处理档位处置。 */
     private fun handleStepFailure(run: GroupRunState, now: Long, reason: String) {
+        val stepNo = run.stepIndex + 1
         when (run.group.onTimeout) {
             SjGroupOnTimeout.RETRY ->
                 if (run.retries < run.group.retryCount) {
                     run.retries++
                     run.stepEnterAt = now // 重新计时，下一帧再试
+                    run.lastMissSig = ""
+                    run.lastMissAt = 0L
+                    SjGroupRunLog.record(
+                        run.appId, run.group.name, "retry", stepNo, run.group.steps.size,
+                        "第 ${run.retries} 次重试 · $reason",
+                    )
                     return
                 }
             SjGroupOnTimeout.SKIP ->
@@ -363,11 +548,16 @@ object SjFingerRuntime {
                     run.stepIndex++
                     run.stepEnterAt = now
                     run.retries = 0
+                    run.lastMissSig = ""
+                    run.lastMissAt = 0L
+                    SjGroupRunLog.record(
+                        run.appId, run.group.name, "skip", stepNo, run.group.steps.size, reason,
+                    )
                     return
                 }
         }
         // STOP 或重试/跳过用尽：整体停止复位。
-        android.util.Log.d("SjGroupRuntime", "group ${run.group.name} stopped: $reason")
+        SjGroupRunLog.record(run.appId, run.group.name, "fail", stepNo, run.group.steps.size, reason)
         activeRun = null
     }
 
@@ -404,6 +594,10 @@ object SjFingerRuntime {
     /** 组执行完成：记录时间、写一次触发记录、复位。 */
     private fun finishRun(run: GroupRunState, now: Long) {
         groupLastRunAt[run.group.id] = now
+        SjGroupRunLog.record(
+            run.group.packageName, run.group.name, "done",
+            stepCount = run.group.steps.size,
+        )
         writeRecord(run.group.packageName, null)
         activeRun = null
     }
@@ -497,21 +691,37 @@ object SjFingerRuntime {
         appScope.launchLogged { RuntimeRecordRepository.recordAction(input) }
     }
 
-    /** 在屏幕坐标发一次真实触摸。 */
+    /** 在屏幕坐标发一次真实触摸；等系统回调确认完成/取消后再放行下一帧（1.8.0r）。 */
     private fun clickAt(service: AccessibilityService, x: Int, y: Int): Boolean =
         runCatching {
             val path =
                 Path().apply {
                     moveTo(x.toFloat(), y.toFloat())
                 }
-            val stroke =
-                android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 40)
-            val gesture =
-                android.accessibilityservice.GestureDescription.Builder()
-                    .addStroke(stroke)
-                    .build()
-            service.dispatchGesture(gesture, null, null)
-        }.getOrDefault(false)
+            val stroke = GestureDescription.StrokeDescription(path, 0, 40)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            // 先置在途再提交，避免回调先到、状态后写导致空等超时；提交失败立即复位。
+            gestureInFlight = true
+            gestureSubmitAt = System.currentTimeMillis()
+            val submitted =
+                service.dispatchGesture(
+                    gesture,
+                    object : AccessibilityService.GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription) {
+                            gestureInFlight = false
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription) {
+                            gestureInFlight = false
+                        }
+                    },
+                    null,
+                )
+            if (!submitted) gestureInFlight = false
+            submitted
+        }.getOrDefault(false).also {
+            if (!it) gestureInFlight = false
+        }
 
     fun clearStates() {
         states.clear()
@@ -520,7 +730,14 @@ object SjFingerRuntime {
         activeRun = null
         groupLastRunAt.clear()
         lastSeenAppId = ""
+        missKey = ""
+        missAt = 0L
+        lastScanKey = ""
+        lastScanAt = 0L
+        gestureInFlight = false
+        gestureSubmitAt = 0L
         SjMatchLog.clear()
+        SjGroupRunLog.clear()
     }
 
     const val SOURCE_FINGER = "finger"

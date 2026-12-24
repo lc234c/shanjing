@@ -59,7 +59,7 @@ data class SettingsStore(
     /**
      * 单应用关掉「词捕」的名单。
      *
-     * 和 [appPolicy] 是两层：四态决定语义引擎跑不跑，这里决定词捕这一步跳过哪些应用。
+     * 和 [appPolicy] 是两层：四态决定词捕/GKD 两路跑不跑，这里决定词捕这一步跳过哪些应用。
      * 空集合 = 全部跟随，行为和 1.4.5 完全一致，不改任何默认值。
      */
     val keywordOffApps: List<String> = emptyList(),
@@ -198,9 +198,11 @@ data class SplashHabit(
     val minHitDelayMs: Long = 0L,
     /** 命中延迟超过 [LATE_HIT_MS] 的累计次数，决定是否为延迟型 */
     val lateHits: Int = 0,
+    /** 用户反馈"点错了"的次数：打破 noAd 僵化，让这个应用重新观察 */
+    val falseHits: Int = 0,
 ) {
-    /** 连续这么多次会话没认出，且从未命中，才判定"无广告" */
-    val noAd: Boolean get() = hits == 0 && scans >= NO_AD_MIN && misses >= NO_AD_MIN
+    /** 连续这么多次会话没认出，且从未命中、从未误点，才判定"无广告" */
+    val noAd: Boolean get() = hits == 0 && falseHits == 0 && scans >= NO_AD_MIN && misses >= NO_AD_MIN
     /** 延迟型：多次命中都来得晚，值得把补探窗口延长 */
     val isLate: Boolean get() = lateHits >= LATE_HIT_MIN
 

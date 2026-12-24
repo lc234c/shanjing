@@ -1,12 +1,13 @@
 /*
  * 闪净 —— 基于 gkd-kit/gkd 修改 (GPL-3.0-only)
  *
- * 应用策略：每个应用选一种模式，把「认词」和「规则」两个引擎的分工定死。
+ * 应用策略：每个应用按「词捕 / 明鉴 / GKD」三路独立开关控制参与情况。
  *
  * 参考瞬启的「熔炉」：全局默认 + 逐应用覆盖 + 按模式分组 + 命中次数。
- * 和它的区别是闪净只有两个引擎（认词 / 订阅+一指规则），所以只有四态；
- * 数据落在 AppPolicies 里，旧字段（keywordAppMode / blockMatchAppList）
- * 仍会被同步写入，备份导出和回滚都不受影响。
+ * 和它的区别是闪净有三路引擎（词捕认字 / 明鉴指法 / GKD 订阅与手写规则），
+ * 三路各自独立；AppPolicies 里的四态（appPolicy）仍是词捕与 GKD 两路的
+ * 持久化真相源，与明鉴独立名单一起构成兼容层。旧字段（keywordAppMode /
+ * blockMatchAppList）仍会被同步写入，备份导出和回滚都不受影响。
  *
  * 性能（2026-12）：这个页面可能有上千个应用，之前用竖向滚动 Column 一次性
  * 组合全部行，每行还各自订阅一次 AppInfoRepository，进入时肉眼可见地卡。
@@ -85,7 +86,7 @@ import li.gkd.app.settings.AppPolicy
 import li.gkd.app.settings.SettingsRepository
 import app.shanjing.keyword.SjKeywordStore
 import app.shanjing.finger.SjFingerStore
-import li.gkd.app.sjrule.SjRuleStore
+import li.gkd.app.rule.LocalHandGroups
 import li.gkd.app.state.Loadable
 import li.gkd.app.subscription.SubscriptionRepository
 import li.gkd.app.subscription.SubscriptionSnapshot
@@ -156,10 +157,10 @@ private enum class PolicyRuleFilter(val label: String) {
  *
  * 订阅按组存，组里才是规则，所以订阅同时记「组」和「条」；
  * 一指只有条，手写只有组（组内条数另记）。
- * 任务组（明鉴的多步骤流程）单独记组和启用数，不计入 total/running —— 它是
+ * 任务组（明鉴的多步骤流程）单独记组、步数和启用数，不计入 total/running —— 它是
  * 一条流程而非一条规则，混进「共 N 条」会让条数语义失真；但空态判断要看它，
- * 只有任务组的应用不能提示「还没有规则」。启停状态只看任务组自身 enabled，
- * 不叠加明鉴引擎总开关，否则又会出现「组开着却显示没跑」的新黑箱。
+ * 只有任务组的应用不能提示「还没有规则」。启用数与运行时严格同口径：明鉴总开关 +
+ * 应用级明鉴开关 + 组自身 enabled + 有步骤，避免「组开着却没跑」的黑箱。
  * [running] 不算模式闸门，页面渲染时再按 policy.rulesOn 归零 —— 这样切开
  * 之后，弹层既能显示「规则本身开了几条」，也能显示「现在实际跑几条」。
  */
@@ -171,7 +172,9 @@ private data class AppRuleStat(
     val fingerRules: Int = 0,
     val fingerRunning: Int = 0,
     val fingerGroups: Int = 0,
+    val fingerGroupSteps: Int = 0,
     val fingerGroupsOn: Int = 0,
+    val fingerGroupsBlockedByFinger: Boolean = false,
     val handGroups: Int = 0,
     val handRules: Int = 0,
     val handRunning: Int = 0,
@@ -226,8 +229,13 @@ fun PolicyPage() {
         SubscriptionConfigStore.observe().collectAsStateWithLifecycle(initialValue = null)
     val ruleConfigIndex = remember(ruleConfigs) { ruleConfigs?.let(::RuleConfigIndex) }
     val ruleStats =
-        remember(subsSnapshot, groupSnapshot, ruleConfigIndex) {
-            buildAppRuleStats(subsSnapshot, groupSnapshot.value?.groups, ruleConfigIndex)
+        remember(subsSnapshot, groupSnapshot, ruleConfigIndex, store) {
+            buildAppRuleStats(
+                subsSnapshot,
+                groupSnapshot.value?.groups,
+                ruleConfigIndex,
+                fingerAllowedOf = { appId -> AppPolicies.fingerOn(store, appId) },
+            )
         }
 
     var input by remember { mutableStateOf("") }
@@ -649,8 +657,8 @@ fun PolicyPage() {
                 }
                 item(key = "note") {
                     SjNote(
-                        "「禁用」和「词捕引擎」会让订阅规则不参与这个应用；" +
-                            "「GKD 引擎」会让词捕连扫描都不做。分不清时先留默认，真跳不过再单独调。",
+                        "三路引擎各管各的：词捕认字、明鉴跑指法、GKD 跑订阅与手写规则；" +
+                            "关掉哪路，哪路就不参与这个应用。分不清时先留默认，真跳不过再单独调。",
                     )
                 }
             }
@@ -699,7 +707,7 @@ fun PolicyPage() {
             catalog = appIndex,
             onDismiss = { editingApp = null },
             onReset = { reset(editing) },
-            // 两行账本拆成两个目标页：订阅规则只看订阅组，本地规则只看一指+自定义，
+            // 两行账本拆成两个目标页：订阅规则只看订阅组，本地规则只看指法+自定义，
             // 各看各的，不再在一页里把订阅和本地堆在一起。
             onOpenSubscription = {
                 editingApp = null
@@ -1086,7 +1094,7 @@ private fun PolicyRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            RuleCountPill(stat = ruleStat, blocked = !policy.rulesOn)
+            RuleCountPill(stat = ruleStat, rulesOn = rulesOn, fingerOn = fingerOn)
             if (selectionMode) {
                 Checkbox(
                     checked = selected,
@@ -1113,21 +1121,31 @@ private fun PolicyRow(
  * 只在真的有规则或任务组时画：1000 多个应用里绝大多数没有规则，全画成灰块会把列表
  * 变成噪点。[stat.total] 口径不变（只算规则条数，不含任务组），任务组作为独立的蓝色
  * 「组 N / 任务组 N」角标附加显示，不污染「条数」语义：
- * - 有规则：显示「N 条」（模式挡住时加琥珀「 · 未生效」），有任务组再追加蓝色「 · 组 M」；
+ * - 有规则：显示「N 条」（三路各自挡住时加琥珀「 · 未生效 / 部分未生效」），
+ *   有任务组再追加蓝色「 · 组 M」；
  * - 只有任务组：显示蓝色「任务组 M」，不写「条」、也不带「未生效」——任务组走自己的
  *   enabled，不受 GKD 规则总开关 rulesOn 管辖，套用「未生效」会造成新的黑箱。
- * 「未生效」只跟条数，是「设了却没跑」的唯一提示位，比进二级页才发现要早得多。
+ * 订阅/手写看 GKD 路，指法看明鉴路，两路都挡住才是「未生效」，只挡一路是「部分未生效」。
  */
 @Composable
-private fun RuleCountPill(stat: AppRuleStat?, blocked: Boolean) {
-    val total = stat?.total ?: 0
-    val groups = stat?.fingerGroups ?: 0
+private fun RuleCountPill(stat: AppRuleStat?, rulesOn: Boolean, fingerOn: Boolean) {
+    val s = stat ?: return
+    val total = s.total
+    val groups = s.fingerGroups
     if (total <= 0 && groups <= 0) return
+    val gkdBlocked = (s.subRules + s.handRules) > 0 && !rulesOn
+    val fingerBlocked = s.fingerRules > 0 && !fingerOn
+    val blocked = gkdBlocked || fingerBlocked
+    val suffix = when {
+        !blocked -> ""
+        gkdBlocked && fingerBlocked -> " · 未生效"
+        else -> " · 部分未生效"
+    }
     val groupBlue = Color(0xFF2F5FA8)
     val text =
         buildAnnotatedString {
             if (total > 0) {
-                append(if (blocked) "$total 条 · 未生效" else "$total 条")
+                append("$total 条$suffix")
                 if (groups > 0) {
                     pushStyle(SpanStyle(color = groupBlue, fontWeight = FontWeight.SemiBold))
                     append(" · 组 $groups")
@@ -1163,7 +1181,7 @@ private fun RuleCountPill(stat: AppRuleStat?, blocked: Boolean) {
  *
  * 这里刻意不跳页：这一页最主要的动作还是切模式，跳页会把一次点击变成两次。
  * 切完弹层不关，下面的「在跑 0 条」和琥珀提示会立刻跟着变，改没改对当场可见。
- * 规则本身仍回原来的页面改（订阅 / 一指 / 手写各归各的编辑器），这里只做汇总和入口。
+ * 规则本身仍回原来的页面改（订阅 / 指法 / 手写各归各的编辑器），这里只做汇总和入口。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1182,17 +1200,22 @@ private fun AppPolicySheet(
 ) {
     val total = stat?.total ?: 0
     val groupCount = stat?.fingerGroups ?: 0
+    val groupSteps = stat?.fingerGroupSteps ?: 0
     val groupsOn = stat?.fingerGroupsOn ?: 0
-    val running = if (current.rulesOn) stat?.running ?: 0 else 0
     // 三路开关直接读仓库：开关一拨就重组，不用把状态从外层传进来
     val store by SettingsRepository.settings.collectAsStateWithLifecycle()
     val kwEnabled by SjKeywordStore.state.collectAsStateWithLifecycle()
     val blocked by SettingsRepository.blockMatchAppList.collectAsStateWithLifecycle()
-    // 与列表副标题同一个口径：词捕这一路的「最终是否生效」（四态 + 单应用名单）。
+    // 与列表副标题同一个口径：词捕这一路的「最终是否生效」（兼容四态 + 单应用名单）。
     // 之前这里只看 keywordOffApps 名单，导致全局 GKD 态下列表显示词捕✗、弹层开关却开，真假不分。
     val keywordAllowed = AppPolicies.keywordChannelOn(store, blocked, appId)
     val rulesAllowed = AppPolicies.rulesOn(store, blocked, appId)
     val fingerAllowed = AppPolicies.fingerOn(store, appId)
+    // 分路求和：订阅/手写看 GKD 路，指法看明鉴路，关一路不抹掉另一路的在跑数
+    val running =
+        if (stat == null) 0
+        else (if (rulesAllowed) stat.subRunning + stat.handRunning else 0) +
+            (if (fingerAllowed) stat.fingerRunning else 0)
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -1340,8 +1363,17 @@ private fun AppPolicySheet(
                     letterSpacing = 0.3.sp,
                 )
                 Spacer(Modifier.weight(1f))
-                if (total > 0) {
-                    Text("在跑 $running 条", fontSize = 11.sp, color = SjColor.Foot)
+                // 规则条数与任务组分账：任务组不走「共 N 条」，但「在跑」必须把它一并报出来
+                val runningText =
+                    buildString {
+                        if (total > 0) append("在跑 $running 条")
+                        if (groupCount > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("任务组 $groupsOn 组在跑")
+                        }
+                    }
+                if (runningText.isNotEmpty()) {
+                    Text(runningText, fontSize = 11.sp, color = SjColor.Foot, maxLines = 1)
                 }
             }
 
@@ -1385,13 +1417,18 @@ private fun AppPolicySheet(
                         onClick = onOpenLocalRules,
                     )
                 }
-                // 任务组：单独成行，不计入「共 N 条」（它是多步骤流程，不是一条规则）。
-                // 启停状态只看任务组自身 enabled，不叠加明鉴引擎总开关。
+                // 任务组：单独成行，不计入「共 N 条」（它是多步骤流程，不是一条规则）；
+                // 按 GKD「组 N 条」同构展示「组 N 步 M」，启用数与运行时同口径。
                 if (groupCount > 0) {
                     SheetRuleRow(
                         title = "任务组",
-                        subtitle = if (groupsOn > 0) "明鉴 · $groupsOn 组启用" else "明鉴 · 全部停用",
-                        value = "$groupCount 组",
+                        subtitle =
+                            when {
+                                stat?.fingerGroupsBlockedByFinger == true -> "明鉴 · 已关"
+                                groupsOn > 0 -> "明鉴 · $groupsOn 组启用"
+                                else -> "明鉴 · 全部停用"
+                            },
+                        value = "$groupCount 组 $groupSteps 步",
                         onClick = onOpenLocalRules,
                     )
                 }
@@ -1405,7 +1442,7 @@ private fun AppPolicySheet(
                 }
             }
 
-            if (total > 0 && !rulesAllowed) {
+            if ((stat?.subRules ?: 0) + (stat?.handRules ?: 0) > 0 && !rulesAllowed) {
                 val warnShape = RoundedCornerShape(12.dp)
                 Row(
                     Modifier
@@ -1418,7 +1455,8 @@ private fun AppPolicySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "本应用的 GKD 引擎已关，上面 $total 条一条都不会跑。",
+                        "本应用的 GKD 引擎已关，订阅规则与手写规则组不会跑；" +
+                            "指法由明鉴独立控制，不受影响。",
                         fontSize = 11.5.sp,
                         color = Color(0xFF8A5F22),
                         lineHeight = 18.sp,
@@ -1451,7 +1489,7 @@ private fun AppPolicySheet(
             val globalCount = stat?.globalGroups ?: 0
             if (globalCount > 0) {
                 Text(
-                    "另有 $globalCount 个全局组作用于此应用，可在「闪净一指 › 全局手写组」里排除。",
+                    "另有 $globalCount 个全局组作用于此应用，可在「GKD › 手写规则 › 全局规则组」里排除。",
                     fontSize = 11.sp,
                     color = SjColor.Foot,
                     lineHeight = 16.sp,
@@ -1634,13 +1672,15 @@ private fun SheetRuleRow(title: String, subtitle: String, value: String, onClick
  * 订阅的「总条数」从原始快照数（订阅停用也要算进去，不然会出现「0 组 0 条」
  * 却还能点进去的怪状）；「在跑」用 ruleGroupState 已解析好的 enable，
  * 它把订阅开关、应用排除、分类、组开关全算完了，这里不重复实现一遍策略。
- * 本地订阅（id=-2）既有一指也有手写：订阅口径里必须排除它，否则一条规则
- * 会被统计两次；一指和手写各自按组开关 + 单条 status 单独算。
+ * 本地订阅（id=-2）既有手写也残留历史一指：订阅口径里必须排除它，否则一条规则
+ * 会被统计两次；指法与运行时同一口径（SjFingerStore.rules() 已过滤关闭分组），
+ * 再叠加明鉴总开关与应用级开关，手写则按本地组开关算。
  */
 private fun buildAppRuleStats(
     snapshot: Loadable<SubscriptionSnapshot>,
     summary: RuleGroupSummary?,
     configIndex: RuleConfigIndex?,
+    fingerAllowedOf: (String) -> Boolean,
 ): Map<String, AppRuleStat> {
     val snap = snapshot.value ?: return emptyMap()
 
@@ -1668,11 +1708,14 @@ private fun buildAppRuleStats(
 
     val fingerData = SjFingerStore.snapshot()
     val fingersByApp = fingerData.rules.groupBy { it.packageName }
-    // 任务组按关联应用聚合：只有任务组的应用也要进账本（Q1 同口径），
-    // 启停只看任务组自身 enabled + 有步骤，不叠加明鉴引擎总开关。
+    // 与运行时同一口径：SjFingerStore.rules() 已剔除所属分组已关闭的指法。
+    // 展示总量仍用上面的全量，让用户看得到停用分组里的指法。
+    val activeFingersByApp = SjFingerStore.rules().groupBy { it.packageName }
+    // 任务组按关联应用聚合：只有任务组的应用也要进账本（Q1 同口径）。
+    // 启用数与运行时同口径：明鉴总开关 + 应用级开关 + 组自身 enabled + 有步骤。
     val groupsByApp = fingerData.groups.filter { it.packageName.isNotBlank() }.groupBy { it.packageName }
     val handsByApp =
-        SjRuleStore.localGroupsOf(snap)
+        LocalHandGroups.localGroupsOf(snap)
             .filter { it.appId != null }
             .groupBy { it.appId.orEmpty() }
 
@@ -1698,6 +1741,9 @@ private fun buildAppRuleStats(
         val fingerGroups = groupsByApp[appId].orEmpty()
         val hands = handsByApp[appId].orEmpty()
         val names = subNames[appId]
+        val fingerGateOn = fingerData.fingerEnabled
+        val fingerAppAllowed = fingerAllowedOf(appId)
+        val fingerAllows = fingerGateOn && fingerAppAllowed
         AppRuleStat(
             subGroups = subGroups[appId] ?: 0,
             subRules = subRules[appId] ?: 0,
@@ -1707,9 +1753,13 @@ private fun buildAppRuleStats(
                     if (it.size == 1) it.first() else "${it.first()} 等 ${it.size} 个订阅"
                 },
             fingerRules = fingers.size,
-            fingerRunning = if (fingerData.fingerEnabled) fingers.count { it.status } else 0,
+            fingerRunning =
+                if (fingerAllows) activeFingersByApp[appId].orEmpty().count { it.status } else 0,
             fingerGroups = fingerGroups.size,
-            fingerGroupsOn = fingerGroups.count { it.enabled && it.steps.isNotEmpty() },
+            fingerGroupSteps = fingerGroups.sumOf { it.steps.size },
+            fingerGroupsOn =
+                if (fingerAllows) fingerGroups.count { it.enabled && it.steps.isNotEmpty() } else 0,
+            fingerGroupsBlockedByFinger = !fingerAllows,
             handGroups = hands.size,
             handRules = hands.sumOf { it.ruleCount },
             handRunning = hands.filter { localGroupOn(appId, it.groupKey) }.sumOf { it.ruleCount },
