@@ -115,7 +115,7 @@ object SjFingerRuntime {
     /** 极少数机型/时机回调不来时的兜底等待上限，超时按已完成放行，避免整轮挂死 */
     private const val GESTURE_WAIT_TIMEOUT_MS = 900L
 
-    /** 1.8.2a M1：像素证据异步取帧在途保护，避免同一帧并发多次截图 */
+    /** 1.8.2a M1：视觉证据异步取帧在途保护，避免同一帧并发多次截图 */
     private val pixelInFlight = AtomicBoolean(false)
 
     /** 已提交、尚未收到完成/取消回调的 dispatchGesture 是否存在 */
@@ -214,7 +214,7 @@ object SjFingerRuntime {
     /**
      * 该应用是否允许视觉证据（找图 / 找色 / OCR）。
      *
-     * 明鉴的子开关：抓屏 + 像素比对是明鉴里最贵的一路，光有全局总开关不够 ——
+     * 一指与词捕兜底共用的抓屏允许开关：抓屏 + 像素比对是最贵的一路，光有全局总闸不够 ——
      * 用户想「这个应用的指法照跑，但别为它截图」时没有落点。判定与明鉴同构
      * （显式关 → 显式开 → 跟随 defaultVisionOn），读内存态 StateFlow，无 IO、无 IPC。
      */
@@ -355,7 +355,7 @@ object SjFingerRuntime {
             }
         }
         if (!anyHit) {
-            // 1.8.2a M1：节点树没命中时，才懒抓一帧跑像素证据；默认关闭零开销。
+            // 1.8.2a M1：节点树没命中时，才懒抓一帧跑视觉证据；默认关闭零开销。
             schedulePixelFallback(service, candidates, screen, packageName, activityName)
             missKey = key
             missAt = now
@@ -364,10 +364,10 @@ object SjFingerRuntime {
     }
 
     /**
-     * 像素证据兜底：只在视觉识别总开关打开、该应用没单独关掉视觉证据、
+     * 视觉证据兜底：只在视觉识别总开关打开、该应用没单独关掉视觉证据、
      * 节点树全未命中、且有像素规则时异步取帧。
      * 取帧是回调式异步，不能阻塞无障碍事件回调；同帧只点一个像素目标，避免抢屏。
-     * 任务组状态机对时序敏感，仍走节点树，不接入像素证据。
+     * 任务组状态机对时序敏感，仍走节点树，不接入视觉证据。
      */
     private fun schedulePixelFallback(
         service: AccessibilityService,

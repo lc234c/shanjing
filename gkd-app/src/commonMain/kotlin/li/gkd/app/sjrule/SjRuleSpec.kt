@@ -84,8 +84,8 @@ data class SjRuleSpec(
     val weightClass: Int? = null,
     val weightDesc: Int? = null,
     val weightGeometry: Int? = null,
-    // ------------------------------------------------- 1.8.2a 像素证据（全默认，旧规则零迁移）
-    /** 像素证据开关；默认关，且需视觉识别总开关同时打开才生效 */
+    // ------------------------------------------------- 1.8.2a 视觉证据（全默认，旧规则零迁移）
+    /** 视觉证据开关；默认关，且需视觉识别总开关同时打开才生效 */
     val pixelEnabled: Boolean = false,
     /** 1=找图模板，2=找色，3=OCR 文字（1.8.2b M2） */
     val pixelMode: Int = SjPixelMatch.PIXEL_OFF,
@@ -105,6 +105,12 @@ data class SjRuleSpec(
     val pixelAnchor: String = SjPixelMatch.ANCHOR_CENTER,
     /** OCR 文字条件：默认包含匹配，前缀 "=" 表示精确匹配（1.8.2b M2） */
     val pixelOcrText: String? = null,
+    /** 1.8.2c：找图第几个命中（0=第一个，1=第二个…）；仅找图模式生效 */
+    val pixelMatchIndex: Int = 0,
+    /** 1.8.2c：找图最少命中数（至少出现这么多个同模板目标才算命中） */
+    val pixelMinMatches: Int = 1,
+    /** 1.8.2c：多目标排序口径，SjPixelMatch.ORDER_SCORE / ORDER_READING */
+    val pixelMatchOrder: Int = SjPixelMatch.ORDER_SCORE,
 ) {
     // ------------------------------------------------------------------ 计算属性
     val hasIdentity: Boolean
@@ -170,7 +176,7 @@ data class SjRuleSpec(
     val hasNegativeEvidence: Boolean
         get() = !excludeText.isNullOrEmpty() || !excludeId.isNullOrEmpty() || !excludeDesc.isNullOrEmpty()
 
-    /** 是否启用了像素证据（旧规则恒为 false）。 */
+    /** 是否启用了视觉证据（旧规则恒为 false）。 */
     val hasPixel: Boolean
         get() = pixelEnabled && pixelMode in SjPixelMatch.PIXEL_IMAGE..SjPixelMatch.PIXEL_OCR
 
@@ -199,10 +205,16 @@ data class SjRuleSpec(
         if (parts.isEmpty() && hasGeometry) parts += "位置 ${centerX ?: "-"}%,${centerY ?: "-"}%"
         if (hasPixel) {
             parts += when (pixelMode) {
-                SjPixelMatch.PIXEL_IMAGE -> "找图${pixelTemplate?.let { "「$it」" }.orEmpty()}"
+                SjPixelMatch.PIXEL_IMAGE -> {
+                    val b = StringBuilder("找图${pixelTemplate?.let { "「$it」" }.orEmpty()}")
+                    if (pixelMatchIndex > 0) b.append(" · 第 ${pixelMatchIndex + 1} 个")
+                    if (pixelMinMatches > 1) b.append(" · 至少 $pixelMinMatches 个")
+                    if (pixelMatchOrder == SjPixelMatch.ORDER_READING) b.append(" · 屏幕顺序")
+                    b.toString()
+                }
                 SjPixelMatch.PIXEL_COLOR -> "找色 #%06X".format(pixelColor ?: 0)
                 SjPixelMatch.PIXEL_OCR -> "OCR「$pixelOcrText」"
-                else -> "像素证据"
+                else -> "视觉证据"
             }
         }
         if (parts.isEmpty()) return "空规则"
@@ -219,7 +231,7 @@ data class SjRuleSpec(
         val errors = mutableListOf<String>()
         if (packageName.isBlank()) errors += "缺少应用包名"
         if (!hasIdentity && !hasGeometry && !hasPixel) {
-            errors += "至少要填一个指纹字段、几何字段或像素证据"
+            errors += "至少要填一个指纹字段、几何字段或视觉证据"
         }
         if (hasGeometry) {
             for ((name, value) in
@@ -263,11 +275,26 @@ data class SjRuleSpec(
         if (hasNegativeEvidence && !hasIdentity) {
             errors += "排除条件要配合至少一个正向指纹字段"
         }
-        // 1.8.2a 像素证据校验
+        // 1.8.2a 视觉证据校验
         if (pixelEnabled) {
             when (pixelMode) {
                 SjPixelMatch.PIXEL_IMAGE -> {
                     if (pixelTemplate.isNullOrBlank()) errors += "找图需要先用采集器抓取模板小块"
+                    if (pixelMatchIndex !in 0 until SjPixelMatch.MAX_MATCH_RESULTS) {
+                        errors += "第几个命中须在 1..${SjPixelMatch.MAX_MATCH_RESULTS} 之间"
+                    }
+                    if (pixelMinMatches !in 1..SjPixelMatch.MAX_MATCH_RESULTS) {
+                        errors += "最少命中数须在 1..${SjPixelMatch.MAX_MATCH_RESULTS} 之间"
+                    }
+                    if (pixelMatchIndex in 0 until SjPixelMatch.MAX_MATCH_RESULTS &&
+                        pixelMinMatches in 1..SjPixelMatch.MAX_MATCH_RESULTS &&
+                        pixelMatchIndex >= pixelMinMatches
+                    ) {
+                        errors += "第几个命中须不大于最少命中数，否则不会命中"
+                    }
+                    if (pixelMatchOrder !in SjPixelMatch.ORDER_SCORE..SjPixelMatch.ORDER_READING) {
+                        errors += "请选择多目标排序口径"
+                    }
                 }
                 SjPixelMatch.PIXEL_COLOR -> {
                     if (pixelColor == null) errors += "找色需要先用采集器拾取颜色"

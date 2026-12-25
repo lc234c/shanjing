@@ -39,7 +39,16 @@ const val SJ_GESTURE_MAX_DURATION_MS = 60_000L
 data class SjGesturePoint(
     val x: Float = 0f,
     val y: Float = 0f,
-)
+    /** 1.8.2h 点位级「轻点设定」：执行这个点位后到下一步的延迟（毫秒），0 = 沿用计划动作间隔。 */
+    val delayMs: Long = 0L,
+    /** 这个点位连续执行次数，1 = 点一次；与截图「重复次数」对齐。 */
+    val repeat: Int = 1,
+    /** 这个点位触摸和按住时长（毫秒），0 = 沿用计划 holdMs。 */
+    val holdMs: Long = 0L,
+) {
+    val hasPointSetting: Boolean
+        get() = delayMs > 0L || repeat > 1 || holdMs > 0L
+}
 
 /** 一条录制/手写的动作。 */
 @Serializable
@@ -123,13 +132,23 @@ fun sjNormalizeAction(action: SjGestureAction): SjGestureAction {
     )
 }
 
+/** 纯函数：点位级设定规范化，旧配置缺省值等价「沿用计划参数」。 */
+fun sjNormalizePointOption(point: SjGesturePoint): SjGesturePoint =
+    SjGesturePoint(
+        x = point.x.coerceIn(0f, 1f),
+        y = point.y.coerceIn(0f, 1f),
+        delayMs = point.delayMs.coerceIn(0L, 600_000L),
+        repeat = point.repeat.coerceIn(1, 100),
+        holdMs = point.holdMs.coerceIn(0L, 60_000L),
+    )
+
 /** 纯函数：把计划参数规范化。 */
 fun sjNormalizePlan(plan: SjGesturePlan): SjGesturePlan {
     val mode = if (plan.mode == SJ_GESTURE_MODE_ACTIONS) SJ_GESTURE_MODE_ACTIONS else SJ_GESTURE_MODE_POINTS
     return plan.copy(
         name = plan.name.ifBlank { "手势计划" },
         mode = mode,
-        tapPoints = plan.tapPoints.map { SjGesturePoint(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) },
+        tapPoints = plan.tapPoints.map(::sjNormalizePointOption),
         actions = plan.actions.map(::sjNormalizeAction),
         loopIntervalMs = plan.loopIntervalMs.coerceIn(0L, 600_000L),
         maxRounds = plan.maxRounds.coerceIn(0, 10_000),

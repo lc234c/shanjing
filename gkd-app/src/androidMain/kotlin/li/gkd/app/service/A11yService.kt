@@ -80,14 +80,18 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
         // 总开关关闭或回放协程不活跃 / 卡死时立即放行，不吞掉三路事件。
         if (app.shanjing.gesture.sjGestureIsRunning()) return
         if (connected) matchHost.onA11yEvent(event)
-        // 词捕引擎：读无障碍语义树，不截图不联网，自有通道；不经过 GKD 引擎规则管线
+        // 词捕引擎：主体读无障碍语义树，不联网，自有通道；不经过 GKD 引擎规则管线
         if (event != null) {
             when (event.eventType) {
                 AccessibilityEvent.TYPE_TOUCH_INTERACTION_START ->
                     li.gkd.app.keyword.KeywordSkipEngine.noteTouchStart()
                 AccessibilityEvent.TYPE_TOUCH_INTERACTION_END ->
                     li.gkd.app.keyword.KeywordSkipEngine.noteTouchEnd()
-                else -> li.gkd.app.keyword.KeywordSkipEngine.onA11yEvent(this, event)
+                else -> {
+                    li.gkd.app.keyword.KeywordSkipEngine.onA11yEvent(this, event)
+                    // 1.8.2d 词捕 OCR 并列兜底：不改词捕引擎，仅在其语义树未命中时懒抓一帧
+                    app.shanjing.keyword.SjKeywordOcrFallback.onA11yEvent(this, event)
+                }
             }
             // 闪净一指：自有运行时，完全脱离 GKD 匹配循环；总开关关闭时内部直接返回。
             when (event.eventType) {
@@ -236,6 +240,7 @@ abstract class A11yService : AccessibilityService(), AndroidAutomationSession {
 
     override fun onDestroy() {
         app.shanjing.vision.SjFrameProvider.clear()
+        app.shanjing.vision.SjVisionPickerOverlay.hide()
         app.shanjing.gesture.SjGestureOverlayController.hide()
         lifecycleHooks.dispatchDestroyed()
         super.onDestroy()

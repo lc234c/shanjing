@@ -511,7 +511,7 @@ object SjMatcher {
             else -> SjStrength.NONE
         }
 
-    /** 1.8.2a M1：生成像素证据的匹配明细，沿用 SjMatchLog 的 trace 口径。 */
+    /** 1.8.2a M1：生成视觉证据的匹配明细，沿用 SjMatchLog 的 trace 口径。 */
     fun pixelDetail(
         spec: SjRuleSpec,
         score: Float,

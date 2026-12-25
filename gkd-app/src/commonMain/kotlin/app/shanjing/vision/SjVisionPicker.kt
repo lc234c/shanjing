@@ -41,6 +41,8 @@ expect fun sjVisionDiagnostic(): String
 
 expect fun sjSwitchVisionChannel(channel: Int): Boolean
 
+expect fun sjRestoreChannelFollow()
+
 expect fun sjDegradeVisionChannel()
 
 /** 1.8.2b M2：打开系统文件选择器导入 OCR 模型 zip（不打包进 APK）。 */

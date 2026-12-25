@@ -67,10 +67,17 @@ object SjPixelMatch {
     const val PIXEL_COLOR = 2
     const val PIXEL_OCR = 3 // 1.8.2b M2：OCR 文字识别（Paddle-Lite .nb，用户导入模型）
 
+    /** 1.8.2c：findImages 粗筛候选上限（也是「第几个命中 / 最少命中数」的硬上限） */
+    const val MAX_MATCH_RESULTS = 20
+    /** 多目标排序：按相似度分数降序 */
+    const val ORDER_SCORE = 0
+    /** 多目标排序：按屏幕阅读顺序（先上后下，同行先左后右） */
+    const val ORDER_READING = 1
+
     private const val MAX_FRAME_SIDE = 480
     private const val MAX_TEMPLATE_SIDE = 96
     private const val COARSE_SIZE = 8
-    private const val TOP_K = 20
+    private const val TOP_K = MAX_MATCH_RESULTS
     private const val NMS_IOU = 0.5f
 
     const val ANCHOR_CENTER = "CENTER"
@@ -316,6 +323,18 @@ object SjPixelMatch {
         val cost = nowMs() - start
         return kept.map { it.copy(costMs = cost) }
     }
+
+    /**
+     * 1.8.2c：按规则选定的口径排列多目标命中。
+     * [ORDER_SCORE] 沿用 findImages 的分数降序；[ORDER_READING] 按阅读顺序
+     * （纵向按 24px 行容差分组，再按 left 升序），方便「点屏幕上第 N 个」。
+     */
+    fun orderHits(hits: List<SjPixelHit>, order: Int): List<SjPixelHit> =
+        if (order == ORDER_READING) {
+            hits.sortedWith(compareBy<SjPixelHit> { it.top / 24 }.thenBy { it.left })
+        } else {
+            hits.sortedByDescending { it.score }
+        }
 
     /** 按九宫格锚点把命中框折算成点击点。 */
     fun anchorPoint(hit: SjPixelHit, anchor: String): Pair<Int, Int> =

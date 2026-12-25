@@ -13,8 +13,8 @@
  * blockMatchAppList，两处入口会让 appPolicy 与 blocked 失去同步（界面显示禁用、
  * 引擎却在跑规则）。现在应用策略页是应用级策略的唯一入口。
  *
- * 「特权服务」入口不再出现在设置页：它和「工作模式」页里的
- * 「修改安全设置 / Shizuku · ADB」两行是同一件事，留着就是第三个入口。
+ * 「特权服务」入口不再出现在设置页：它和首页「连接与授权」里的
+ * 「修改安全设置 / Shizuku · ADB」两行是同一件事，留着就是第二个入口。
  */
 package li.gkd.app.ui.home
 
@@ -61,7 +61,8 @@ import app.shanjing.vision.SjVisionStore
 import li.gkd.app.ui.navigation.AboutRoute
 import li.gkd.app.ui.navigation.NotificationTextRoute
 import li.gkd.app.ui.navigation.PrivilegeServiceRoute
-import li.gkd.app.ui.navigation.SjPrivilegeRoute
+import li.gkd.app.ui.navigation.SjVisionRoute
+import li.gkd.app.ui.navigation.WorkModeRoute
 import li.gkd.app.ui.platform.LocalUiHost
 import li.gkd.app.ui.platform.ignoresBatteryOptimizations
 import li.gkd.app.ui.platform.openAppDetails
@@ -193,27 +194,36 @@ fun settingsPage(
                         ) { pendingAction = PendingAction.Recents }
                     }
 
-                    // ---------------- 视觉识别与特权通道（1.8.2a，默认全关） ----------------
+                    // ---------------- 视觉识别（1.8.2e：授权与取帧通道统一收进「连接与授权」） ----------------
                     SjGroup("视觉识别") {
                         SjSwitchRow(
                             title = "视觉识别",
                             checked = visionCfg.visionEnabled,
                             icon = SjIcons.FrameInspect,
-                            subtitle = "默认关；开启后也只在节点树未命中且指法启用像素证据时抓帧",
+                            subtitle = "默认关；开启后节点树未命中才抓帧（含指法视觉证据与词捕 OCR 兜底）",
                         ) { on ->
                             SjVisionStore.update { it.copy(visionEnabled = on) }
                         }
                         SjDivider(startIndent = 50)
                         SjRow(
-                            "截图通道与常驻 shell",
-                            visionCfg.channelName,
+                            "识别设置与 OCR 模型",
+                            "参数 · 模型",
+                            icon = SjIcons.FrameInspect,
+                            chevron = true,
+                        ) {
+                            mainVm.navigator.navigate(SjVisionRoute)
+                        }
+                        SjDivider(startIndent = 50)
+                        SjRow(
+                            "取帧通道",
+                            visionCfg.effectiveChannelName(store.useA11y),
                             icon = SjIcons.Layers,
                             chevron = true,
                         ) {
-                            mainVm.navigator.navigate(SjPrivilegeRoute)
+                            mainVm.navigator.navigate(WorkModeRoute)
                         }
                         SjDivider(startIndent = 50)
-                        SjNote("像素证据、视觉识别、特权通道均默认关闭，需主动授权；整屏截图仅内存处理，不落盘不上传。")
+                        SjNote("这里只读显示通道；改跟随、手动选通道、授权与常驻 shell 在首页「连接 → 连接与授权」，默认跟随点击方式自动对齐。视觉识别与指法视觉证据默认关闭，需主动授权；整屏截图仅内存处理，不落盘不上传。")
                     }
 
                     // ---------------- 其他 ----------------

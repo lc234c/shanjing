@@ -74,12 +74,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 1.8.2a 自有视觉采集器与 MediaProjection 授权入口 -->
-        <activity
-            android:name="app.shanjing.vision.SjVisionPickerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
-            android:exported="false"
-            android:theme="@style/AppTheme" />
+        <!-- 1.8.2d 像素采集改为无障碍悬浮球（SjVisionPickerOverlay），无需独立 Activity；此处仅保留 MediaProjection 授权入口 -->
         <activity
             android:name="app.shanjing.vision.SjMediaProjectionActivity"
             android:exported="false"

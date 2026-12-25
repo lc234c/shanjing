@@ -3,7 +3,8 @@
  *
  * 独立文件 shanjing-vision.json，不进订阅、不进 GKD 规则流、不改上游
  * SettingsRepository；新字段全部带默认值，ignoreUnknownKeys = true，
- * 旧配置零迁移。三者（像素证据、视觉识别总开关、特权通道）默认全关。
+ * 旧配置零迁移。视觉总闸、识别参数与通道默认全关；1.8.2g 起词捕 OCR 兜底分闸默认开
+ * （但仍受视觉总闸硬上限约束，老配置行为与 1.8.2f 完全一致）。
  */
 package app.shanjing.vision
 
@@ -24,6 +25,8 @@ data class SjVisionConfig(
     val visionEnabled: Boolean = false,
     /** 截图通道：0=无障碍，1=MediaProjection，2=Shizuku，3=Root */
     val channel: Int = CHANNEL_A11Y,
+    /** 1.8.2f：取帧通道跟随点击方式，默认开；旧配置零迁移即生效 */
+    val channelFollowMode: Boolean = true,
     /** 常驻 shell 会话：默认关，需用户主动开启 */
     val shellEnabled: Boolean = false,
     /** 常驻 shell 读超时（毫秒） */
@@ -40,15 +43,39 @@ data class SjVisionConfig(
     val ocrEnabled: Boolean = false,
     /** 已选定的 OCR 模型语言（"" / "zh" / "en"），默认空 */
     val ocrModel: String = "",
+    /**
+     * 1.8.2g：闪净一词页的「OCR 兜底」分闸，默认开（旧配置零迁移）。
+     * 只决定词捕语义树全未命中时允不允许抓帧认静态动作词；仍受 [visionEnabled]
+     * 总闸、应用策略「视觉证据」、模型就绪与开屏窗口约束。关掉后词捕只用语义树。
+     */
+    val keywordOcrEnabled: Boolean = true,
 ) {
     val channelName: String
-        get() =
-            when (channel) {
-                CHANNEL_MEDIA_PROJECTION -> "MediaProjection"
-                CHANNEL_SHIZUKU -> "Shizuku"
-                CHANNEL_ROOT -> "Root"
-                else -> "无障碍"
-            }
+        get() = if (channelFollowMode) "跟随点击方式" else channelLabel(channel)
+
+    /** 词捕 OCR 兜底是否允许抓帧：总闸是两路共用的硬上限。 */
+    fun keywordOcrVisionOn(): Boolean = visionEnabled && keywordOcrEnabled
+
+    /** 跟随模式下按点击方式解析实际取帧通道：无障碍→无障碍，自动化→Shizuku。 */
+    fun effectiveChannel(useA11y: Boolean): Int =
+        if (channelFollowMode) {
+            if (useA11y) CHANNEL_A11Y else CHANNEL_SHIZUKU
+        } else {
+            channel
+        }
+
+    /** 供 UI 与诊断显示的写实通道名，跟随态一并带出实际生效通道。 */
+    fun effectiveChannelName(useA11y: Boolean): String =
+        if (channelFollowMode) "跟随点击方式（${channelLabel(effectiveChannel(useA11y))}）"
+        else channelLabel(channel)
+
+    private fun channelLabel(id: Int): String =
+        when (id) {
+            CHANNEL_MEDIA_PROJECTION -> "MediaProjection"
+            CHANNEL_SHIZUKU -> "Shizuku"
+            CHANNEL_ROOT -> "Root"
+            else -> "无障碍"
+        }
 
     companion object {
         const val CHANNEL_A11Y = 0

@@ -8,7 +8,8 @@
  * 三路各自独立；AppPolicies 里的四态（appPolicy）仍是词捕与 GKD 两路的
  * 持久化真相源，与明鉴独立名单一起构成兼容层。旧字段（keywordAppMode /
  * blockMatchAppList）仍会被同步写入，备份导出和回滚都不受影响。
- * 1.8.2b 起「视觉证据」（找图 / 找色 / OCR）作为明鉴的子开关挂在本页：
+ * 1.8.2b 起「视觉证据」（找图 / 找色 / OCR）挂在本页，1.8.2g 起明确为
+ * 一指像素/文字证据与词捕 OCR 兜底共用的应用级抓屏允许开关：
  * 名单写法与明鉴同构，关掉只是不为该应用抓屏，指法节点规则照跑。
  *
  * 性能（2026-12）：这个页面可能有上千个应用，之前用竖向滚动 Column 一次性
@@ -287,7 +288,7 @@ fun PolicyPage() {
     val defaultPolicy = AppPolicies.defaultOf(store)
     // 明鉴全局默认档（方向二第三路开关的初始值）
     val defaultFingerOn = store.defaultFingerOn
-    // 视觉证据全局默认档（1.8.2b：明鉴下面的抓屏子开关）
+    // 视觉证据全局默认档（1.8.2b 起：一指与词捕兜底共用的抓屏允许开关）
     val defaultVisionOn = store.defaultVisionOn
     // 规则筛选只筛显示，不筛计数：菜单里的「有规则 12 / 未生效 2」是当前
     // 其它筛选下的全集，点进去之前就知道会剩几个。
@@ -453,7 +454,7 @@ fun PolicyPage() {
      * 批量设置（方向二：三路一起写）。
      *
      * 词捕 / GKD 两路合成四态写 [AppPolicies.withPolicy]，明鉴单独写显式名单。
-     * 1.8.2b 起再带上视觉证据这条明鉴子路，同样写显式名单。
+     * 1.8.2b 起再带上视觉证据这条抓屏允许开关，同样写显式名单。
      * 逐条套用同一个「上一版 settings」，而不是每条都读一次仓库：
      * 后者在几十上百个应用时会把 updateSettings 写成 N 次，每次都要通知全部订阅者。
      */
@@ -670,8 +671,9 @@ fun PolicyPage() {
                 item(key = "note") {
                     SjNote(
                         "三路引擎各管各的：词捕认字、明鉴跑指法、GKD 跑订阅与手写规则；" +
-                            "关掉哪路，哪路就不参与这个应用。视觉证据（找图 / 找色 / OCR）是明鉴下要抓屏的子开关，" +
-                            "嫌某个应用截图太费电就单独关掉它。分不清时先留默认，真跳不过再单独调。",
+                            "关掉哪路，哪路就不参与这个应用。视觉证据（找图 / 找色 / OCR）要抓屏，" +
+                            "一指指法与词捕 OCR 兜底共用这一路，嫌某个应用截图太费电就单独关掉它。" +
+                            "分不清时先留默认，真跳不过再单独调。",
                     )
                 }
             }
@@ -820,7 +822,7 @@ private fun GlobalPolicyCard(
                 .background(Color(0xFFF0F4EF)),
         )
         Text(
-            "三路各自独立：关掉的路不生效。视觉是明鉴下的抓屏子开关，关指法照跑。单独调整请点下方应用；批量设置同理。",
+            "三路各自独立：关掉的路不生效。视觉证据（要抓屏）为一指与词捕兜底共用，关掉只为对应应用停抓屏，指法照跑。单独调整请点下方应用；批量设置同理。",
             fontSize = 11.5.sp,
             color = SjColor.Foot,
             lineHeight = 18.sp,
@@ -1231,7 +1233,7 @@ private fun AppPolicySheet(
     val keywordAllowed = AppPolicies.keywordChannelOn(store, blocked, appId)
     val rulesAllowed = AppPolicies.rulesOn(store, blocked, appId)
     val fingerAllowed = AppPolicies.fingerOn(store, appId)
-    // 视觉证据是明鉴的子路：这里只回答应用级允许不允许，运行时还要过总开关
+    // 视觉证据为一指与词捕兜底共用：这里只回答应用级允许不允许，运行时还要过总闸与各路自身条件
     val visionAllowed = AppPolicies.visionOn(store, appId)
     // 分路求和：订阅/手写看 GKD 路，指法看明鉴路，关一路不抹掉另一路的在跑数
     val running =
@@ -1536,8 +1538,8 @@ private fun AppPolicySheet(
  * 切回词捕引擎原样恢复。角探已在 1.4.8 移除，这里只剩词捕一项。
  */
 /**
- * 三路引擎开关（方案一）+ 视觉证据子开关（1.8.2b）：词捕 / 明鉴 / GKD 各自独立，互不牵连；
- * 视觉挂在明鉴下面，关掉只停抓屏，不停指法。
+ * 三路引擎开关（方案一）+ 视觉证据抓屏允许开关（1.8.2b）：词捕 / 明鉴 / GKD 各自独立，互不牵连；
+ * 视觉证据为一指与词捕兜底共用，关掉只停抓屏，不停指法。
  * 每一路都显示本应用状态 + 全局总闸是否放行，关掉的开关不会假装生效。
  */
 @Composable
@@ -1606,17 +1608,12 @@ private fun EngineQuadBlock(
             onChange = onRules,
         )
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
-        // 视觉证据不改变指法，只决定「要不要为这个应用抓屏比对像素」，所以挂在明鉴后面
+        // 视觉证据不改变指法与词捕，只决定「要不要为这个应用抓屏」，一指与词捕兜底共用
         ChannelSwitchRow(
             title = "视觉证据",
-            subtitle = "找图 / 找色 / OCR · 明鉴子路",
-            state =
-                when {
-                    !visionAllowed -> "本应用已关（不抓屏）"
-                    !fingerAllowed -> "明鉴已关，暂不生效"
-                    else -> "生效中"
-                },
-            active = visionAllowed && fingerAllowed,
+            subtitle = "找图 / 找色 / OCR · 一指与词捕兜底共用",
+            state = if (visionAllowed) "允许抓屏" else "本应用已关（不抓屏）",
+            active = visionAllowed,
             checked = visionAllowed,
             enabled = true,
             onChange = onVision,
@@ -1819,7 +1816,7 @@ private fun buildAppRuleStats(
  * 三路引擎 + 视觉证据勾选弹层（方向二）：全局默认 / 批量设置共用。
  *
  * 词捕 / 明鉴 / GKD 三路各自一个开关，拨到哪路生效、不勾不生效。
- * 第四个是明鉴下的「视觉证据」子开关（找图 / 找色 / OCR，唯一要抓屏的一路）。
+ * 第四个是「视觉证据」抓屏允许开关（找图 / 找色 / OCR，一指与词捕兜底共用）。
  * 四个开关是弹层内的本地状态，点「确定」才一次性写回，避免拨一路就落库。
  */
 @Composable
@@ -1861,7 +1858,7 @@ private fun EngineQuadPickDialog(
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
                         TriplePickRow("GKD 引擎", "订阅 / 本地手写规则", rules) { rules = it }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE4EEE0)))
-                        TriplePickRow("视觉证据", "找图 / 找色 / OCR · 明鉴子路，要抓屏", vision) { vision = it }
+                        TriplePickRow("视觉证据", "找图 / 找色 / OCR · 一指与词捕兜底共用", vision) { vision = it }
                     }
                 }
             }

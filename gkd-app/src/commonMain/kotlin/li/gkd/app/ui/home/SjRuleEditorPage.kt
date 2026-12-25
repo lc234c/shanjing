@@ -99,7 +99,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
         spec = block(spec)
     }
 
-    // 1.8.2a M1：采集器返回后回到本页时消费结果，原位填入像素证据字段
+    // 1.8.2a M1：采集器返回后回到本页时消费结果，原位填入视觉证据字段
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val picked = SjVisionPicker.consume() ?: return@LifecycleEventEffect
         when (picked.mode) {
@@ -305,11 +305,11 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
             )
         }
 
-        // ---------------------------------------------------------------- 像素证据（1.8.2a M1）
+        // ---------------------------------------------------------------- 视觉证据（1.8.2a M1）
         Spacer(Modifier.height(10.dp))
-        SjGroup("像素证据（选填，默认关闭）") {
+        SjGroup("视觉证据（选填，默认关闭）") {
             SjSwitchRow(
-                title = "启用像素证据",
+                title = "启用视觉证据",
                 checked = spec.pixelEnabled,
                 subtitle = "节点树没命中时才抓帧；需先在设置里打开视觉识别总开关",
                 onChange = { on ->
@@ -323,6 +323,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
             )
             if (spec.pixelEnabled) {
                 SjDivider()
+                SjNote("点下方「模板小块 / 目标颜色 / 识别区域」会放出悬浮球：请先切到目标 App 停好要采集的画面，再点球展开框选；整屏只在内存处理，只保存你框选的小块。")
                 SjChoiceRow(
                     options = listOf(
                         SjPixelMatch.PIXEL_IMAGE to "找图",
@@ -382,6 +383,46 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                             subtitle = "按轮廓匹配，抗换肤与亮度变化",
                             onChange = { update { s -> s.copy(pixelEdgeMode = it) } },
                         )
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            SjNumberField(
+                                label = "取第几个命中 1..20",
+                                value = spec.pixelMatchIndex + 1,
+                                modifier = Modifier.weight(1f),
+                                onChange = { v ->
+                                    val next = ((v ?: 1) - 1).coerceIn(0, SjPixelMatch.MAX_MATCH_RESULTS - 1)
+                                    update { s ->
+                                        s.copy(
+                                            pixelMatchIndex = next,
+                                            pixelMinMatches = maxOf(s.pixelMinMatches, next + 1),
+                                        )
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            SjNumberField(
+                                label = "最少命中数 1..20",
+                                value = spec.pixelMinMatches,
+                                modifier = Modifier.weight(1f),
+                                onChange = { v ->
+                                    val next = (v ?: 1).coerceIn(1, SjPixelMatch.MAX_MATCH_RESULTS)
+                                    update { s ->
+                                        s.copy(
+                                            pixelMinMatches = next,
+                                            pixelMatchIndex = minOf(s.pixelMatchIndex, next - 1),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        SjChoiceRow(
+                            options = listOf(
+                                SjPixelMatch.ORDER_SCORE to "按相似度排序",
+                                SjPixelMatch.ORDER_READING to "按屏幕顺序排序",
+                            ),
+                            selected = spec.pixelMatchOrder,
+                            onSelect = { update { s -> s.copy(pixelMatchOrder = it) } },
+                        )
+                        SjNote("同一次扫描最多 20 个候选；按选定口径取第 N 个，一帧仍只点一个目标。")
                     }
                 }
                 SjDivider()
@@ -406,7 +447,7 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                 }
                 SjNote(
                     "整屏截图只在内存匹配，不落盘、不上传；仅保存你主动框选的小块。" +
-                        "任务组步骤暂不支持像素证据。"
+                        "任务组步骤暂不支持视觉证据。"
                 )
             }
         }

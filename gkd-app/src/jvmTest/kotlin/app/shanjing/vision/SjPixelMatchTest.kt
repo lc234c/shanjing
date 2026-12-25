@@ -155,5 +155,41 @@ class SjPixelMatchTest {
         assertFalse(spec.pixelEnabled)
         assertEquals(SjPixelMatch.PIXEL_OFF, spec.pixelMode)
         assertEquals(SjPixelMatch.ANCHOR_CENTER, spec.pixelAnchor)
+        // 1.8.2c 多目标字段全默认，旧规则零迁移
+        assertEquals(0, spec.pixelMatchIndex)
+        assertEquals(1, spec.pixelMinMatches)
+        assertEquals(SjPixelMatch.ORDER_SCORE, spec.pixelMatchOrder)
+    }
+
+    @Test
+    fun `orderHits supports score and reading order`() {
+        // 底部分数最高、右上其次、左上最低
+        val bottom = SjPixelHit(0, 100, 20, 120, 0.99f, 0L)
+        val right = SjPixelHit(80, 10, 100, 30, 0.90f, 0L)
+        val left = SjPixelHit(10, 12, 30, 32, 0.85f, 0L)
+        val input = listOf(bottom, right, left)
+        assertEquals(listOf(bottom, right, left), SjPixelMatch.orderHits(input, SjPixelMatch.ORDER_SCORE))
+        // 阅读顺序：先上行（left 在 right 前），再下行
+        assertEquals(listOf(left, right, bottom), SjPixelMatch.orderHits(input, SjPixelMatch.ORDER_READING))
+    }
+
+    @Test
+    fun `multi match rule validation and summary`() {
+        val base = SjRuleSpec(
+            packageName = "com.demo",
+            pixelEnabled = true,
+            pixelMode = SjPixelMatch.PIXEL_IMAGE,
+            pixelTemplate = "tpl.png",
+        )
+        assertTrue(base.validate().isEmpty())
+        val bad = base.copy(pixelMatchIndex = 3, pixelMinMatches = 2)
+        assertTrue(bad.validate().any { it.contains("第几个命中") })
+        val outOfRange = base.copy(pixelMinMatches = 21)
+        assertTrue(outOfRange.validate().any { it.contains("最少命中数") })
+        val ok = base.copy(pixelMatchIndex = 1, pixelMinMatches = 2, pixelMatchOrder = SjPixelMatch.ORDER_READING)
+        assertTrue(ok.validate().isEmpty())
+        assertTrue(ok.summary().contains("第 2 个"))
+        assertTrue(ok.summary().contains("至少 2 个"))
+        assertTrue(ok.summary().contains("屏幕顺序"))
     }
 }

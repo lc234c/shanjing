@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import li.gkd.app.app
+import li.gkd.app.settings.SettingsRepository
 import rikka.shizuku.Shizuku
 
 object SjPrivilegeChannel {
@@ -38,22 +39,36 @@ object SjPrivilegeChannel {
         val cfg = SjVisionStore.snapshot()
         val shell = shellSession?.let { if (it.alive()) "常驻shell在线" else "常驻shell离线" } ?: "常驻shell未开"
         val mp = if (SjMediaProjectionSession.active()) "录屏在线" else "录屏未开"
-        return "通道=${cfg.channelName} · $shell · $mp · $lastDiagnostic"
+        val useA11y = SettingsRepository.settings.value.useA11y
+        return "通道=${cfg.effectiveChannelName(useA11y)} · $shell · $mp · $lastDiagnostic"
     }
 
-    /** 切换通道：先退出旧会话，再更新配置，避免双通道并存。 */
+    /** 切换为手动通道：先退出旧会话，再更新配置并关闭跟随，避免双通道并存。 */
     fun switchChannel(target: Int): Boolean {
         if (target !in 0..3) return false
         exitSessions()
-        SjVisionStore.update { it.copy(channel = target, shellEnabled = false) }
-        lastDiagnostic = "已切至 ${SjVisionStore.snapshot().channelName}"
+        SjVisionStore.update { it.copy(channel = target, channelFollowMode = false, shellEnabled = false) }
+        lastDiagnostic = "已切至 ${SjVisionStore.snapshot().effectiveChannelName(SettingsRepository.settings.value.useA11y)}"
         return true
     }
 
-    /** 失效降级回无障碍并持久化，避免反复失败。 */
+    /** 恢复「跟随点击方式」：自动对齐点击注入与取帧，不再需要手动同步两处。 */
+    fun restoreFollow() {
+        exitSessions()
+        SjVisionStore.update { it.copy(channelFollowMode = true, shellEnabled = false) }
+        lastDiagnostic = "已恢复跟随点击方式（${SjVisionStore.snapshot().effectiveChannelName(SettingsRepository.settings.value.useA11y)}）"
+    }
+
+    /** 失效降级回无障碍并持久化，同时关闭跟随，避免反复失败。 */
     fun degradeToA11y(reason: String) {
         exitSessions()
-        SjVisionStore.update { it.copy(channel = SjVisionConfig.CHANNEL_A11Y, shellEnabled = false) }
+        SjVisionStore.update {
+            it.copy(
+                channel = SjVisionConfig.CHANNEL_A11Y,
+                channelFollowMode = false,
+                shellEnabled = false,
+            )
+        }
         lastDiagnostic = "已降级回无障碍：$reason"
     }
 
@@ -71,7 +86,8 @@ object SjPrivilegeChannel {
 
     private fun activeShell(cfg: SjVisionConfig): SjShellSession? {
         if (!cfg.shellEnabled) return null
-        val expected = if (cfg.channel == SjVisionConfig.CHANNEL_ROOT) "su" else "sh"
+        val expected =
+            if (cfg.effectiveChannel(SettingsRepository.settings.value.useA11y) == SjVisionConfig.CHANNEL_ROOT) "su" else "sh"
         val current = shellSession
         if (current != null && current.alive() && current.shellName == expected) return current
         current?.exit()
@@ -87,7 +103,8 @@ object SjPrivilegeChannel {
     ): Bitmap? =
         withContext(Dispatchers.IO) {
             val cfg = SjVisionStore.snapshot()
-            when (cfg.channel) {
+            val effective = cfg.effectiveChannel(SettingsRepository.settings.value.useA11y)
+            when (effective) {
                 SjVisionConfig.CHANNEL_MEDIA_PROJECTION -> {
                     val bmp = SjMediaProjectionSession.capture()
                     if (bmp != null) {

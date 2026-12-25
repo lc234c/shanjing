@@ -34,7 +34,7 @@ object SjFrameProvider {
 
     /**
      * 取一帧可读位图。正常返回新帧；失败时在 [MAX_STALE_MS] 内回退上一帧。
-     * 供上游 screenshot() 与像素证据共用，返回的是调用方可安全 getPixels 的软位图。
+     * 供上游 screenshot() 与视觉证据共用，返回的是调用方可安全 getPixels 的软位图。
      */
     suspend fun captureA11y(service: AccessibilityService): Bitmap? {
         val fresh = captureFresh(service)

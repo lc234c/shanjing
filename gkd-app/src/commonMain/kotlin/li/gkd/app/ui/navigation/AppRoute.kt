@@ -87,8 +87,8 @@ data object BlockA11ySetupRoute : AppRoute {
 /** 1.8.0s 手势连点：独立纯坐标回放模块，不并入三路识别统计 */
 @Serializable data object SjGestureListRoute : AppRoute
 
-/** 1.8.2a 视觉识别与特权通道设置 */
-@Serializable data object SjPrivilegeRoute : AppRoute
+/** 1.8.2e 视觉识别参数与 OCR 模型（授权与取帧通道已并入 WorkModeRoute） */
+@Serializable data object SjVisionRoute : AppRoute
 
 /**
  * 任务组编辑器。payload 为空=新建，否则是组的 JSON（含若干步骤规则）。

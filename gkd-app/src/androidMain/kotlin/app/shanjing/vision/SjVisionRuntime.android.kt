@@ -63,19 +63,20 @@ object SjVisionRuntime {
     ): SjVisionFrame? {
         val cfg = SjVisionStore.snapshot()
         if (!cfg.visionEnabled) return null
+        val channelLabel = cfg.effectiveChannelName(li.gkd.app.settings.SettingsRepository.settings.value.useA11y)
         val now = System.currentTimeMillis()
         if (now - lastCaptureAt < cfg.frameIntervalMs.coerceAtLeast(200L)) return null
         val start = now
         val bitmap = SjPrivilegeChannel.capture(service, fresh = false)
         if (bitmap == null || bitmap.isRecycled) {
-            lastDiagnostic = "取帧失败（通道 ${cfg.channelName}）· ${SjFrameProvider.diagnostic()}"
+            lastDiagnostic = "取帧失败（通道 $channelLabel）· ${SjFrameProvider.diagnostic()}"
             SjMatchLog.record(
                 SjMatcher.pixelDetail(
                     spec = SjRuleSpec(packageName = "vision", pixelEnabled = true, pixelMode = SjPixelMatch.PIXEL_IMAGE),
                     score = 0f,
                     strength = SjStrength.NONE,
                     costMs = System.currentTimeMillis() - start,
-                    reason = "没抓到帧：${cfg.channelName} 通道不可用",
+                    reason = "没抓到帧：$channelLabel 通道不可用",
                     appId = "vision",
                     activityName = null,
                     channel = "vision",
@@ -91,8 +92,8 @@ object SjVisionRuntime {
             bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
             lastCaptureAt = System.currentTimeMillis()
             val cost = lastCaptureAt - start
-            lastDiagnostic = "取帧成功 · ${cfg.channelName} · ${w}×${h} · ${cost}ms"
-            SjVisionFrame(SjRgbImage(pixels, w, h), w, h, screen, cost, cfg.channelName)
+            lastDiagnostic = "取帧成功 · $channelLabel · ${w}×${h} · ${cost}ms"
+            SjVisionFrame(SjRgbImage(pixels, w, h), w, h, screen, cost, channelLabel)
         } catch (t: Throwable) {
             lastDiagnostic = "读取像素失败：${t.javaClass.simpleName}"
             null
@@ -119,6 +120,7 @@ object SjVisionRuntime {
         val cfg = SjVisionStore.snapshot()
         if (!cfg.visionEnabled || !spec.hasPixel) return null
         val region = SjPixelRegion.parse(spec.pixelRegion)
+        var matchNote = ""
         val raw =
             when (spec.pixelMode) {
                 SjPixelMatch.PIXEL_IMAGE -> {
@@ -127,11 +129,33 @@ object SjVisionRuntime {
                         recordMiss(spec, "找不到模板小块 ${spec.pixelTemplate}", appId, activityName, channel, stepNo)
                         return null
                     }
-                    SjPixelMatch.findImage(
-                        frame.image, template, region,
-                        threshold = spec.pixelSimilarity.coerceIn(0.3f, 1f),
-                        edgeMode = spec.pixelEdgeMode,
-                    )
+                    // 1.8.2c：一次扫描出所有过阈目标，按规则口径排序后取第 N 个；一帧仍只点一个目标
+                    val minMatches = spec.pixelMinMatches.coerceIn(1, SjPixelMatch.MAX_MATCH_RESULTS)
+                    val index = spec.pixelMatchIndex.coerceIn(0, SjPixelMatch.MAX_MATCH_RESULTS - 1)
+                    val limit = minOf(SjPixelMatch.MAX_MATCH_RESULTS, maxOf(index + 1, minMatches))
+                    val hits =
+                        SjPixelMatch.findImages(
+                            frame.image, template, region,
+                            threshold = spec.pixelSimilarity.coerceIn(0.3f, 1f),
+                            edgeMode = spec.pixelEdgeMode,
+                            maxResults = limit,
+                        )
+                    if (hits.size < minMatches) {
+                        recordMiss(
+                            spec,
+                            "只找到 ${hits.size} 个匹配（需要至少 $minMatches 个）",
+                            appId, activityName, channel, stepNo,
+                        )
+                        return null
+                    }
+                    val chosen = SjPixelMatch.orderHits(hits, spec.pixelMatchOrder).getOrNull(index)
+                    if (chosen == null) {
+                        recordMiss(spec, "第 ${index + 1} 个匹配不存在", appId, activityName, channel, stepNo)
+                        return null
+                    }
+                    val orderName = if (spec.pixelMatchOrder == SjPixelMatch.ORDER_READING) "屏幕顺序" else "分数"
+                    matchNote = " · 第 ${index + 1}/${hits.size} 个（$orderName）"
+                    chosen
                 }
                 SjPixelMatch.PIXEL_COLOR -> {
                     val color = spec.pixelColor
@@ -161,7 +185,10 @@ object SjVisionRuntime {
                 SjStrength.NONE -> "像素分数不足 ${"%.2f".format(raw.score)}"
             }
         SjMatchLog.record(
-            SjMatcher.pixelDetail(spec, raw.score, strength, raw.costMs, reason, appId, activityName, channel, stepNo)
+            SjMatcher.pixelDetail(
+                spec, raw.score, strength, raw.costMs, "$reason$matchNote",
+                appId, activityName, channel, stepNo,
+            )
         )
         return if (strength == SjStrength.NONE) null else hit
     }

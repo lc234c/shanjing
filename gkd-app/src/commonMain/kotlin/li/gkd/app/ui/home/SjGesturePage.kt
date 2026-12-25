@@ -1,9 +1,10 @@
 /*
- * 闪净 —— 1.8.0t「手势连点」设置页
+ * 闪净 —— 1.8.2i「手势连点」设置页
  *
- * 严格对齐 v2 渲染图屏 1：
- *   · 启用开关 + 写实提示；
- *   · 计划卡片（计划名 +「N 点」标签 + 编号准星 1、2… + ↑↓ 编辑 删除 ▶ 启动悬浮面板 + ＋ 新建计划）；
+ *   · 1.8.2i 底部唯一双态按钮吸底常驻：未启动绿色「▶ 启动悬浮面板」、已启动红色「✕ 关闭悬浮面板」；
+ *     不建计划也能打开面板（无可用计划时自动建一个默认计划，打开即可布点/录制）；
+ *     加载计划只切换激活计划，不再自动打开面板；悬浮面板顶部状态条与工具栏保持不变；
+ *   · 计划卡片（计划名 +「N 点」标签 + 编号准星 1、2… + ↑↓ 编辑 加载 + ＋ 新建计划）；
  *   · 运行参数五项平铺（动作间隔 / 动作执行次数 / 触摸和按住延迟 / 回圈延迟 / 延迟启动）。
  *
  * 独立的纯坐标回放模块，不并入词捕 / 明鉴 / GKD 三路统计。
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +58,8 @@ import li.gkd.app.ui.MainViewModel
 /** 与悬浮面板准星同色，渲染图里计划卡的点位圆环 / 编号是蓝色而非品牌绿。 */
 private val GestureBlue = Color(0xFF2F80ED)
 private val GestureBlueInk = Color(0xFF2F6FDB)
+/** 与渲染图一致的底部双态按钮颜色：启动绿 / 关闭红。 */
+private val GestureStopRed = Color(0xFFC93535)
 
 @Composable
 fun SjGesturePage() {
@@ -71,17 +73,40 @@ fun SjGesturePage() {
     // 与运行时同口径：优先取当前激活且启用的计划，避免页面显示的计划和实际回放的不是同一个。
     val plan = SjGestureStore.activePlan(data) ?: data.plans.firstOrNull()
 
+    /** 1.8.2i：加载只切换激活计划，不再绕过底部按钮自动打开悬浮面板。 */
     fun loadPlan(id: String) {
         SjGestureStore.setActivePlanId(id)
         val target = SjGestureStore.snapshot().plans.firstOrNull { it.id == id }
-        if (SjGestureStore.snapshot().enabled) {
-            val err = sjGestureShowOverlay()
-            ShanjingToast.show(
-                err
-                    ?: "已加载「${target?.name.orEmpty()}」· ${target?.stepCount ?: 0} ${if (target?.mode == SJ_GESTURE_MODE_POINTS) "个点位" else "个动作"}",
-            )
-        } else {
-            ShanjingToast.show("已选中「${target?.name.orEmpty()}」，打开总开关后即可加载点位")
+        if (target != null && !target.enabled) {
+            SjGestureStore.updatePlanFields(id) { it.copy(enabled = true) }
+        }
+        ShanjingToast.show(
+            "已加载「${target?.name.orEmpty()}」· ${target?.stepCount ?: 0} ${if (target?.mode == SJ_GESTURE_MODE_POINTS) "个点位" else "个动作"}",
+        )
+    }
+
+    /** 1.8.2i：底部按钮唯一入口；未启动时打开面板，无可用计划时顺手建一个，打开即可布点/录制。 */
+    fun openOverlay() {
+        val snap = SjGestureStore.snapshot()
+        if (SjGestureStore.activePlan(snap) == null) {
+            val first = snap.plans.firstOrNull()
+            if (first == null) {
+                val created =
+                    SjGestureStore.upsertPlan(
+                        SjGesturePlan(id = SjGestureStore.newPlanId(), name = "手势计划 1"),
+                    )
+                SjGestureStore.setActivePlanId(created.id)
+            } else {
+                SjGestureStore.setActivePlanId(first.id)
+                if (!first.enabled) SjGestureStore.updatePlanFields(first.id) { it.copy(enabled = true) }
+            }
+        }
+        SjGestureStore.setEnabled(true)
+        val err = sjGestureShowOverlay()
+        if (err != null) {
+            // 打开失败（例如无障碍未授权）不留「已启用」的假状态
+            SjGestureStore.setEnabled(false)
+            ShanjingToast.show(err)
         }
     }
 
@@ -89,36 +114,73 @@ fun SjGesturePage() {
         title = "手势连点",
         subtitle = "纯坐标 · 录手势 · 定时循环",
         onBack = { mainVm.navigator.pop() },
+        footer = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(SjColor.Bg)
+                    .border(1.dp, SjColor.Line, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                    .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+            ) {
+                val active = data.enabled
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) GestureStopRed else SjColor.Green)
+                        .clickable {
+                            if (active) {
+                                sjGestureHideOverlay()
+                                SjGestureStore.setEnabled(false)
+                            } else {
+                                openOverlay()
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (active) "✕ 关闭悬浮面板" else "▶ 启动悬浮面板",
+                        fontSize = 14.5.sp,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    if (active) {
+                        "停止回放并停用 · 按钮恢复绿色，下次点此重新打开"
+                    } else {
+                        "打开右侧工具栏与顶部状态条 · 回放时暂停另外三路"
+                    },
+                    fontSize = 10.5.sp,
+                    color = SjColor.TextSub,
+                    modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
     ) {
-        // ---- 启用开关 ----
+        // ---- 启用口径（1.8.2i：底部唯一双态按钮，两态共用 enabled）----
         SjGroup {
-            SjSwitchRow(
-                title = "启用手势连点",
-                checked = data.enabled,
-                subtitle = "默认关闭 · 运行时暂停另外三路",
-                onChange = {
-                    SjGestureStore.setEnabled(it)
-                    if (!it) sjGestureHideOverlay()
+            GestureNote(
+                if (data.enabled) {
+                    "已启用 · 悬浮面板打开中；回放时暂停另外三路。点底部红色「✕ 关闭悬浮面板」或面板 ✕ 即关闭并停用。"
+                } else {
+                    "默认关闭。点底部「▶ 启动悬浮面板」打开面板并启用；不建计划也可打开，纯坐标回放，按钮挪位置不会跟着走。"
                 },
             )
-            SjDivider(startIndent = 12)
-            GestureNote("纯坐标回放：按钮挪位置不会跟着走；不保证绕过任何应用检测。")
         }
 
         // ---- 计划 ----
         SjGroup("计划") {
             if (plan == null) {
-                SjNote("还没有计划。点下方「＋ 新建计划」，再打开悬浮面板布点或录制。")
+                SjNote("还没有计划。点底部「▶ 启动悬浮面板」直接打开面板即可布点或录制，无需先建计划。")
             } else {
                 PlanCard(
                     plan = plan,
                     onLoadPlan = { id -> loadPlan(id) },
                     onMove = { delta -> SjGestureStore.movePlan(plan.id, delta) },
                     onEdit = { editingId = plan.id },
-                    onStartOverlay = {
-                        val err = sjGestureShowOverlay()
-                        if (err != null) ShanjingToast.show(err)
-                    },
                 )
             }
             SjDivider(startIndent = 12)
@@ -173,8 +235,11 @@ fun SjGesturePage() {
         }
 
         Spacer(Modifier.height(10.dp))
-        SjNote("悬浮面板：顶部 ■ / ‖ / ↻ 与次数、计时；右侧 ▶ ⊙ ＋ － ↩ ↝ ⚙ ◎ ✕ ⌃。↝ 滑动：绿①起点→红①终点；删除用工具栏「－」。")
-        SjRow(title = "关闭悬浮面板", subtitle = "同时停止正在进行的回放") { sjGestureHideOverlay() }
+        SjNote(
+            "顶部状态条：蓝色 ▶ 开始运行、绿色 ▶ 恢复运行、红色 ■ 停止、红色 ‖ 暂停；↻ 循环数，⊙ 当前手势编号 / 手势总数，右侧为计时。" +
+                "右侧工具栏：▶ 启动即隐藏工具栏、● 录制、＋ 布单点、－ 删最后一步、↝ 画可拐弯轨迹（绿①起点→红①终点）、" +
+                "💾 计划、⚙ 点位设定、◎ 隐藏/显示点位、✕ 退出、⌃ 收起工具栏。停止回放后工具栏自动恢复。",
+        )
     }
 
     val editing = data.plans.firstOrNull { it.id == editingId }
@@ -257,7 +322,6 @@ private fun PlanCard(
     onLoadPlan: (String) -> Unit,
     onMove: (Int) -> Unit,
     onEdit: () -> Unit,
-    onStartOverlay: () -> Unit,
 ) {
     val isPoints = plan.mode == SJ_GESTURE_MODE_POINTS
     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -345,7 +409,7 @@ private fun PlanCard(
                 }
             }
         }
-        // 操作行：↑ ↓ 编辑 加载（左），▶ 启动悬浮面板（右侧小胶囊，不撑满整行）
+        // 操作行：↑ ↓ 编辑 加载；面板开关统一走底部双态按钮（1.8.2i）。
         // 删除点位/动作统一走悬浮面板工具栏「－」，卡片上不再提供一点即删的入口。
         Row(
             Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -357,28 +421,13 @@ private fun PlanCard(
                 "编辑" to onEdit,
                 "加载" to { onLoadPlan(plan.id) },
             ).forEach { (label, action) ->
-                    Text(
-                        label,
-                        fontSize = 12.5.sp,
-                        color = SjColor.TextSub,
-                        modifier = Modifier.clickable { action() }.padding(end = 12.dp, top = 10.dp, bottom = 10.dp),
-                    )
-                }
-            Spacer(Modifier.weight(1f))
-            Text(
-                "▶ 启动悬浮面板",
-                fontSize = 11.5.sp,
-                color = SjColor.Green,
-                fontWeight = FontWeight.SemiBold,
-                modifier =
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(SjColor.Green.copy(alpha = 0.12f))
-                        .clickable { onStartOverlay() }
-                        .heightIn(min = 46.dp)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                textAlign = TextAlign.Center,
-            )
+                Text(
+                    label,
+                    fontSize = 12.5.sp,
+                    color = SjColor.TextSub,
+                    modifier = Modifier.clickable { action() }.padding(end = 12.dp, top = 10.dp, bottom = 10.dp),
+                )
+            }
         }
     }
 }
