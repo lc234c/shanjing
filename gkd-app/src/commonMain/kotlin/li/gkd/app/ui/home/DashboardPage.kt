@@ -218,17 +218,17 @@ fun dashboardPage(vm: HomeViewModel): ScaffoldExt {
 
                 // ---------------- 状态 ----------------
                 SjGroup("连接") {
-                    // 工作模式从设置页迁到首页：无障碍 / Shizuku 的选择属于「连接」这一层，
-                    // 和卡片右上角的开关挨着，比藏在设置二级页里好找。
+                    // 1.8.2e：点击方式与视觉取帧合并到「连接与授权」一页，仍各管各的；
+                    // 视觉识别关闭时，取帧组不显示，默认态与原来的「工作模式」一致。
                     SjRow(
-                        "工作模式",
+                        "连接与授权",
                         if (store.useA11y) "无障碍" else "Shizuku / ADB",
                         icon = SjIcons.Flowchart,
                         accent = !store.useA11y,
                         chevron = true,
                     ) { mainVm.navigator.navigate(WorkModeRoute) }
                     // 「跳过记录」1.4.4 起并入卡片的「次跳过」数字：那里点一下进记录页，
-                    // 连接组只留工作模式一项。数字仍来自触发记录表，删记录就归零。
+                    // 连接组只留「连接与授权」一项。数字仍来自触发记录表，删记录就归零。
                 }
 
                 // ---------------- 规则 ----------------

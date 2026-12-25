@@ -716,7 +716,7 @@ private fun TestTab() {
                         is SelectorTestResult.Error ->
                             Text("✗ ${res.message}", fontSize = 12.5.sp, color = SjColor.Warn)
                         is SelectorTestResult.NoService ->
-                            Text("无障碍服务没开启，去首页把工作模式打开再来。", fontSize = 12.5.sp, color = SjColor.Warn)
+                            Text("无障碍服务没开启，去首页「连接 → 连接与授权」打开再来。", fontSize = 12.5.sp, color = SjColor.Warn)
                     }
                 }
             }

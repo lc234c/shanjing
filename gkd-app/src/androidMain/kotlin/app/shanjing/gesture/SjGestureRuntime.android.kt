@@ -111,16 +111,17 @@ object SjGestureRuntime {
                     if (steps == 0) break
                     while (isActive && running && isInteractive && !paused && currentStep < steps) {
                         if (current.maxActions > 0 && completedActions >= current.maxActions) break
-                        val ok = executeStep(service, current, currentStep)
+                        val okCount = executeStep(service, current, currentStep)
                         lastProgressAt = System.currentTimeMillis()
                         currentStep++
-                        if (ok) completedActions++
+                        completedActions += okCount
                         emitStatus(current)
                         val stepPause =
                             if (current.mode == SJ_GESTURE_MODE_ACTIONS) {
                                 current.actions.getOrNull(currentStep - 1)?.pauseAfterMs ?: 0L
                             } else {
-                                0L
+                                // 点位级「执行下一动作延迟」，0 时沿用计划动作间隔
+                                current.tapPoints.getOrNull(currentStep - 1)?.delayMs ?: 0L
                             }
                         val wait = maxOf(stepPause, current.loopIntervalMs)
                         if (wait > 0 && currentStep < steps) waitInterruptible(wait)
@@ -250,30 +251,40 @@ object SjGestureRuntime {
             )
     }
 
+    /** 返回本次步骤实际成功派发的动作数（点位 repeat > 1 时可能大于 1）。 */
     private suspend fun executeStep(
         service: A11yService,
         plan: SjGesturePlan,
         index: Int,
-    ): Boolean {
+    ): Int {
         val (sw, sh) = service.screenSize()
         if (plan.mode == SJ_GESTURE_MODE_POINTS) {
-            val p = plan.tapPoints.getOrNull(index) ?: return false
+            val p = plan.tapPoints.getOrNull(index) ?: return 0
             val (x, y) = sjScalePoint(p, sw, sh)
-            emitVisual(listOf(p), plan.holdMs, sw, sh)
-            val ok = dispatchTap(service, x, y, plan.holdMs)
-            emitVisual(emptyList(), 0L, sw, sh)
-            return ok
+            val hold = if (p.holdMs > 0L) p.holdMs else plan.holdMs
+            val gap = maxOf(p.delayMs, plan.loopIntervalMs)
+            val times = p.repeat.coerceAtLeast(1)
+            var okCount = 0
+            for (i in 0 until times) {
+                if (!running || paused || !isInteractive) break
+                if (plan.maxActions > 0 && completedActions + okCount >= plan.maxActions) break
+                emitVisual(listOf(p), hold, sw, sh)
+                if (dispatchTap(service, x, y, hold)) okCount++
+                emitVisual(emptyList(), 0L, sw, sh)
+                if (i < times - 1 && gap > 0L) waitInterruptible(gap)
+            }
+            return okCount
         }
-        val action = plan.actions.getOrNull(index) ?: return false
+        val action = plan.actions.getOrNull(index) ?: return 0
         return when (action.type) {
-            "BACK" -> runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }.getOrDefault(false)
-            "HOME" -> runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }.getOrDefault(false)
-            "RECENTS" -> runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
+            "BACK" -> if (runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }.getOrDefault(false)) 1 else 0
+            "HOME" -> if (runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }.getOrDefault(false)) 1 else 0
+            "RECENTS" -> if (runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }.getOrDefault(false)) 1 else 0
             else -> {
                 emitVisual(action.points, action.durationMs, sw, sh)
                 val ok = dispatchAction(service, action, sw, sh, plan.holdMs)
                 emitVisual(emptyList(), 0L, sw, sh)
-                ok
+                if (ok) 1 else 0
             }
         }
     }

@@ -1,5 +1,11 @@
 /*
- * 闪净 —— 1.8.1i 手势连点悬浮面板（Android 实现）
+ * 闪净 —— 1.8.2h 手势连点悬浮面板（Android 实现）
+ *
+ * 1.8.2h（对齐原点击助手口径）：
+ *   · 工具栏格 38 → 34dp；▶ 启动后隐藏工具栏，停止后自动恢复；
+ *   · ◎ 眼睛改为只隐藏/显示点位小窗；↝ 采集 MOVE 多点轨迹，可拐弯（PATH/SWIPE）；
+ *   · 顶部状态条按帮助着色：蓝 ▶ 开始 / 绿 ▶ 恢复 / 红 ■ 停止 / 红 ‖ 暂停，⊙ 当前手势编号/总数；
+ *   · ⚙ 设置卡按 #1/#2 点位独立设下一动作延迟 / 重复次数 / 持续时间，卡片可滚动。
  *
  * 1.8.1i（借鉴 TouchTool 第一 / 二期，全部为闪净自有实现）：
  *   · 系统手势排除区：状态条 / 工具栏 / 点位小窗设为排除区，避免侧滑返回抢手势
@@ -94,8 +100,8 @@ private const val CAPTURE_SWIPE = 3
 /** 1.8.1f：点一次「＋」立即落一个可拖动的第 N+1 号准星，松手即保存并退出。 */
 private const val CAPTURE_POINT_ONCE = 4
 
-/** 工具栏按钮格：38dp，与顶部状态条同为 38dp。 */
-private const val TOOL_CELL_DP = 38
+/** 工具栏按钮格：1.8.2h 缩到 34dp（顶部状态条仍为 38dp），启动回放后工具栏自动隐藏。 */
+private const val TOOL_CELL_DP = 34
 private const val ICON_RATIO = 0.78f
 private const val ICON_STROKE_DP = 2.1f
 
@@ -369,6 +375,9 @@ object SjGestureOverlayController {
     private var draggingPoint = false
     private var captureMode = CAPTURE_NONE
     private var tickJob: Job? = null
+    /** 1.8.2h：工具栏 ▶ 启动后自动隐藏，停止后自动恢复；◎ 眼睛只隐藏/显示点位小窗。 */
+    private var toolbarHiddenByRun = false
+    private var pointsHidden = false
 
     private lateinit var stopBtn: SjGestureIconView
     private lateinit var pauseBtn: SjGestureIconView
@@ -424,6 +433,8 @@ object SjGestureOverlayController {
         tickJob = null
         removeAll(service)
         svc = null
+        // 1.8.2h：工具栏 ✕ 与页面「关闭悬浮面板」统一为「关闭即停用」，避免页面仍显示已启用
+        if (SjGestureStore.snapshot().enabled) SjGestureStore.setEnabled(false)
     }
 
     /** 兜底：万一视图在但没挂上（例如被外部卸下过），重新按原 LayoutParams 挂回。 */
@@ -518,7 +529,7 @@ object SjGestureOverlayController {
 
         val foot =
             TextView(service).apply {
-                text = "1.8.1i · 息屏自动暂停，解锁后不自动续跑"
+                text = "1.8.2i · 取帧跟随点击方式，授权只此一处"
                 textSize = 10.5f
                 setTextColor(SUB)
                 gravity = Gravity.CENTER
@@ -763,12 +774,12 @@ object SjGestureOverlayController {
         runCatching { service.windowManager().updateViewLayout(view, lp) }
     }
 
-    /** 工具栏按钮格：默认 38dp；屏幕不够高时按 10 个图标等分自动缩小，避免整条超出屏幕。 */
+    /** 工具栏按钮格：默认 34dp；屏幕不够高时按 10 个图标等分自动缩小，避免整条超出屏幕。 */
     private fun toolbarCell(service: A11yService): Int {
         val (_, sh) = service.screenSize()
         val avail = sh - statusBarInset(service) - service.dp(28)
         val fit = (avail - service.dp(8)) / 10
-        return minOf(service.dp(TOOL_CELL_DP), fit.coerceAtLeast(service.dp(34)))
+        return minOf(service.dp(TOOL_CELL_DP), fit.coerceAtLeast(service.dp(30)))
     }
 
     private fun overlayParams(
@@ -972,6 +983,7 @@ object SjGestureOverlayController {
                 drawIconBtn(ICON_PLAY, service, cell) {
                     val err = SjGestureRuntime.start(service)
                     if (err != null) ShanjingToast.show(err)
+                    else collapseToolbarForRun(service)
                 },
                 recordBtn,
                 pointBtn,
@@ -979,7 +991,7 @@ object SjGestureOverlayController {
                 swipeBtn,
                 drawIconBtn(ICON_SAVE, service, cell) { togglePlansCard(service) },
                 drawIconBtn(ICON_GEAR, service, cell) { toggleSettingsCard(service) },
-                drawIconBtn(ICON_EYE, service, cell) { collapseAll(service) },
+                drawIconBtn(ICON_EYE, service, cell) { togglePointsVisible(service) },
                 drawIconBtn(ICON_CLOSE, service, cell) { hide() },
                 drawIconBtn(ICON_CHEVRON_UP, service, cell) { collapseToolbar(service) },
             )
@@ -1066,6 +1078,116 @@ object SjGestureOverlayController {
             }
         paintModeButtons(modeButtons)
         col.addView(modeRow)
+
+        // 1.8.2h 对齐原点击助手「轻点设定」：按 #1/#2 点位独立设延迟 / 重复次数 / 持续时间
+        val initialPlan = plan
+        if (initialPlan.mode == SJ_GESTURE_MODE_POINTS && initialPlan.tapPoints.isNotEmpty()) {
+            var selectedIndex = 0
+            val pointTitle =
+                TextView(service).apply {
+                    text = "轻点设定 · 点编号切换点位"
+                    textSize = 12f
+                    setTextColor(SUB)
+                    setPadding(0, service.dp(8), 0, service.dp(2))
+                }
+            col.addView(pointTitle)
+            val pointRow =
+                LinearLayout(service).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, service.dp(2), 0, service.dp(4))
+                }
+            val pointButtons = mutableListOf<Pair<TextView, Int>>()
+            val pointRepainters = mutableListOf<() -> Unit>()
+            fun paintPointButtons() {
+                val current = SjGestureStore.activePlan()
+                pointButtons.forEach { (view, idx) ->
+                    val active = idx == selectedIndex && idx < (current?.tapPoints?.size ?: 0)
+                    view.setTextColor(if (active) ACCENT else SUB)
+                    view.setBackgroundResource(0)
+                    view.background = if (active) rounded(service.dp(6), ACCENT_BG) else null
+                }
+            }
+            initialPlan.tapPoints.indices.forEach { idx ->
+                val b =
+                    TextView(service).apply {
+                        text = "#${idx + 1}"
+                        textSize = 13f
+                        minWidth = service.dp(40)
+                        minHeight = service.dp(38)
+                        gravity = Gravity.CENTER
+                        setOnClickListener {
+                            selectedIndex = idx
+                            paintPointButtons()
+                            pointRepainters.forEach { it() }
+                        }
+                    }
+                pointButtons += b to idx
+                pointRow.addView(b)
+            }
+            paintPointButtons()
+            col.addView(pointRow)
+
+            fun pointParamRow(
+                label: String,
+                read: (SjGesturePoint) -> String,
+                step: (SjGesturePoint, Int) -> SjGesturePoint,
+            ) {
+                val row =
+                    LinearLayout(service).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, service.dp(2), 0, service.dp(2))
+                    }
+                val valueText =
+                    TextView(service).apply {
+                        textSize = 13f
+                        setTextColor(TEXT)
+                        layoutParams =
+                            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                fun repaint() {
+                    val current = SjGestureStore.activePlan()
+                    val p = current?.tapPoints?.getOrNull(selectedIndex)
+                    valueText.text = if (p == null) label else "$label  ${read(p)}"
+                }
+                repaint()
+                pointRepainters += ::repaint
+                fun applyStep(delta: Int) {
+                    val id = SjGestureStore.activePlan()?.id ?: return
+                    val idx = selectedIndex
+                    SjGestureStore.updatePlanFields(id) { planNow ->
+                        val pts = planNow.tapPoints.toMutableList()
+                        val p = pts.getOrNull(idx) ?: return@updatePlanFields planNow
+                        pts[idx] = sjNormalizePointOption(step(p, delta))
+                        planNow.copy(tapPoints = pts)
+                    }
+                    repaint()
+                    refresh()
+                }
+                val minus = iconBtn("－", service, 48) { applyStep(-1) }
+                val plus = iconBtn("＋", service, 48) { applyStep(1) }
+                row.addView(valueText)
+                row.addView(minus)
+                row.addView(plus)
+                col.addView(row)
+            }
+            pointParamRow(
+                "下一动作延迟",
+                { if (it.delayMs == 0L) "沿用计划" else "${it.delayMs} 毫秒" },
+                { p, d -> p.copy(delayMs = (p.delayMs + d * 10).coerceIn(0L, 600_000L)) },
+            )
+            pointParamRow(
+                "重复次数",
+                { "${it.repeat} 次" },
+                { p, d -> p.copy(repeat = (p.repeat + d).coerceIn(1, 100)) },
+            )
+            pointParamRow(
+                "持续时间",
+                { if (it.holdMs == 0L) "沿用计划" else "${it.holdMs} 毫秒" },
+                { p, d -> p.copy(holdMs = (p.holdMs + d * 10).coerceIn(0L, 60_000L)) },
+            )
+        }
 
         fun paramRow(
             label: String,
@@ -1193,13 +1315,14 @@ object SjGestureOverlayController {
             ).apply { topMargin = service.dp(8) }
         col.addView(close)
 
-        val (sw, _) = service.screenSize()
+        val (sw, sh) = service.screenSize()
         val card =
-            col.apply {
+            ScrollView(service).apply {
+                addView(col)
                 layoutParams =
                     overlayParams(
                         sw - service.dp(88),
-                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        (sh - statusBarInset(service) - service.dp(150)).coerceAtLeast(service.dp(240)),
                         service.dp(16),
                         service.dp(116),
                     )
@@ -1415,6 +1538,8 @@ object SjGestureOverlayController {
     }
 
     private fun collapseAll(service: A11yService) {
+        toolbarHiddenByRun = false
+        pointsHidden = false
         exitCapture(refreshAfter = false)
         dismissSettingsCard()
         dismissPlansCard()
@@ -1489,6 +1614,42 @@ object SjGestureOverlayController {
         bringControlsToFront(service)
     }
 
+    /** 1.8.2h：工具栏 ▶ 启动后隐藏工具栏，暂停/停止归顶部状态条。 */
+    private fun collapseToolbarForRun(service: A11yService) {
+        dismissSettingsCard()
+        dismissPlansCard()
+        val wm = service.windowManager()
+        toolbarRestore?.let { runCatching { wm.removeView(it) } }
+        toolbarRestore = null
+        toolbar?.let { runCatching { wm.removeView(it) } }
+        toolbarHiddenByRun = true
+        // 启动后工具栏离场，必须把顶部状态条重新置顶，否则会被全屏透明层压住点不到停止/暂停
+        bringControlsToFront(service)
+        noteInteraction()
+    }
+
+    /** 停止后自动恢复工具栏到原位置，避免找不到布点/设置入口。 */
+    private fun restoreToolbarAfterRun(service: A11yService) {
+        if (!toolbarHiddenByRun) return
+        toolbarHiddenByRun = false
+        toolbar?.let { runCatching { service.windowManager().addView(it, it.layoutParams) } }
+        bringControlsToFront(service)
+        noteInteraction()
+    }
+
+    /** ◎ 眼睛：只隐藏/显示所有点位小窗，不动状态条与工具栏。 */
+    private fun togglePointsVisible(service: A11yService) {
+        pointsHidden = !pointsHidden
+        if (pointsHidden) {
+            removePointViews(service)
+            ShanjingToast.show("已隐藏所有点位，再点 ◎ 恢复")
+        } else {
+            syncPointViews(service)
+            ShanjingToast.show("已显示所有点位")
+        }
+        noteInteraction()
+    }
+
     private fun enterCapture(mode: Int) {
         val service = svc ?: return
         dismissSettingsCard()
@@ -1524,17 +1685,16 @@ object SjGestureOverlayController {
             }
             refresh()
         }
-        layer.onSwipeFinish = { from, to ->
+        layer.onSwipeFinish = { action ->
             val plan = SjGestureStore.activePlan()
             if (plan != null) {
-                val action =
-                    SjGestureAction(
-                        type = "SWIPE",
-                        points = listOf(from, to),
-                        durationMs = 300L,
-                    )
                 SjGestureStore.addAction(plan.id, action)
-                ShanjingToast.show("已添加滑动 ①(绿)→①(红) · 继续滑动或点 ■ 完成")
+                ShanjingToast.show("已添加${if (action.type == "PATH") "曲线" else "滑动"}轨迹 ①(绿)→①(红) · 继续画或点 ■ 完成")
+                // 刚布的新点位应可见，避免眼睛隐藏状态下画完找不到
+                if (pointsHidden) {
+                    pointsHidden = false
+                    syncPointViews(service)
+                }
             }
             refresh()
         }
@@ -1559,7 +1719,8 @@ object SjGestureOverlayController {
                 }
             }
         }
-        listOfNotNull(topBar, toolbar, toolbarRestore, hintCard, footText, settingsCard, plansCard).forEach { view ->
+        // 运行期间工具栏已隐藏，不能再挂回，否则「启动即隐」失效
+        listOfNotNull(topBar, if (toolbarHiddenByRun) null else toolbar, toolbarRestore, hintCard, footText, settingsCard, plansCard).forEach { view ->
             runCatching {
                 val lp = view.layoutParams
                 wm.removeView(view)
@@ -1570,7 +1731,7 @@ object SjGestureOverlayController {
 
     /** 常态下把每个已布点位渲染成独立可拖动小窗，按住即可拖动改坐标。 */
     private fun syncPointViews(service: A11yService) {
-        if (draggingPoint) return
+        if (draggingPoint || pointsHidden) return
         val points =
             if (bubble == null && captureMode == CAPTURE_NONE) {
                 SjGestureStore.activePlan()?.tapPoints.orEmpty()
@@ -1734,6 +1895,8 @@ object SjGestureOverlayController {
         replayView = null
         controlsDimmed = false
         draggingPoint = false
+        toolbarHiddenByRun = false
+        pointsHidden = false
         val wm = service.windowManager()
         listOfNotNull(
             topBar,
@@ -1769,6 +1932,9 @@ object SjGestureOverlayController {
                     val service = svc ?: continue
                     val (sw, sh) = service.screenSize()
                     if (sw != lastScreenW || sh != lastScreenH) reapplyLayout(service)
+                    if (toolbarHiddenByRun && !SjGestureRuntime.running) {
+                        restoreToolbarAfterRun(service)
+                    }
                     val dimNow =
                         !SjGestureRuntime.running &&
                             captureMode == CAPTURE_NONE &&
@@ -1842,14 +2008,15 @@ object SjGestureOverlayController {
         val status = SjGestureRuntime.status.value
         val plan = SjGestureStore.activePlan()
         if (::stopBtn.isInitialized) {
+            // 1.8.2h 对齐原点击助手顶部状态条帮助：蓝 ▶ 开始 / 绿 ▶ 恢复 / 红 ■ 停止 / 红 ‖ 暂停
             stopBtn.kind = if (status.running) ICON_STOP else ICON_PLAY
+            stopBtn.setTint(if (status.running) RED else BLUE)
             pauseBtn.kind = if (status.paused) ICON_PLAY else ICON_PAUSE
+            pauseBtn.setTint(if (status.paused) ACCENT else if (status.running) RED else SUB)
             loopBtn.text = loopLabel(plan?.maxRounds ?: 0, plan?.maxActions ?: 0)
-            val done = status.completedActions.toString().padStart(2, '0')
-            val target =
-                if (plan != null && plan.maxActions > 0) plan.maxActions.toString().padStart(2, '0')
-                else "不限"
-            countText.text = "⊙ $done / $target"
+            val total = plan?.stepCount ?: status.stepTotal
+            val currentNo = status.stepNo.coerceIn(0, total.coerceAtLeast(0))
+            countText.text = "⊙ ${currentNo.toString().padStart(2, '0')} / ${total.toString().padStart(2, '0')}"
             val totalSec = status.elapsedMs / 1000
             clockText.text =
                 "%02d:%02d:%02d".format(totalSec / 3600, (totalSec / 60) % 60, totalSec % 60)
@@ -1904,7 +2071,9 @@ object SjGestureOverlayController {
             layer.points = shownPoints
             layer.swipeActions =
                 if (captureMode == CAPTURE_SWIPE) {
-                    plan?.actions.orEmpty().filter { it.type == "SWIPE" && it.points.size >= 2 }
+                    plan?.actions.orEmpty().filter {
+                        (it.type == "SWIPE" || it.type == "PATH") && it.points.size >= 2
+                    }
                 } else {
                     emptyList()
                 }
@@ -1920,14 +2089,16 @@ object SjGestureOverlayController {
         /** 滑动模式：已保存的 SWIPE 动作，用于画绿①→红① 箭头。 */
         var swipeActions: List<SjGestureAction> = emptyList()
         var onRecordFinish: (List<SjGesturePoint>, Long) -> Unit = { _, _ -> }
-        var onSwipeFinish: (SjGesturePoint, SjGesturePoint) -> Unit = { _, _ -> }
+        var onSwipeFinish: (SjGestureAction) -> Unit = {}
         /** 单次布点（1.8.1f）：点「＋」立即出现的可拖动准星，松手即保存。 */
         var pendingPoint: SjGesturePoint? = null
         var onPlacePoint: (SjGesturePoint) -> Unit = {}
         var onCancelPoint: () -> Unit = {}
         var onActivity: () -> Unit = {}
-        /** 滑动第一下按下的起点（绿色 ①），第二下完成整条滑动。 */
+        /** 1.8.2h：↝ 改为采多点轨迹，可拐弯；起点绿①、终点红①。 */
         private var swipeStart: SjGesturePoint? = null
+        private val swipeTrace = mutableListOf<SjGesturePoint>()
+        private var swipeStartAt = 0L
         /** 录制按住不动每 100ms 补一帧，长按回放时长不塌缩（1.8.1i）。 */
         private val traceFillHandler = Handler(Looper.getMainLooper())
         private var recording = false
@@ -2030,21 +2201,31 @@ object SjGestureOverlayController {
             }
         private val arrowPath = Path()
 
-        /** 一条滑动：绿色 ① 起点 → 蓝色箭头 → 红色 ① 终点。 */
-        private fun drawSwipe(canvas: Canvas, from: SjGesturePoint, to: SjGesturePoint) {
-            val sx = from.x * width
-            val sy = from.y * height
-            val ex = to.x * width
-            val ey = to.y * height
-            val dx = ex - sx
-            val dy = ey - sy
+        /** 一条轨迹：绿色 ① 起点 → 逐段折线（可拐弯）→ 蓝色箭头 → 红色 ① 终点。 */
+        private fun drawSwipe(canvas: Canvas, points: List<SjGesturePoint>) {
+            if (points.size < 2) return
+            val sx = points.first().x * width
+            val sy = points.first().y * height
+            val ex = points.last().x * width
+            val ey = points.last().y * height
+            for (i in 0 until points.size - 1) {
+                canvas.drawLine(
+                    points[i].x * width,
+                    points[i].y * height,
+                    points[i + 1].x * width,
+                    points[i + 1].y * height,
+                    swipeArrowPaint,
+                )
+            }
+            val prev = points[points.size - 2]
+            val dx = ex - prev.x * width
+            val dy = ey - prev.y * height
             val dist = kotlin.math.hypot(dx, dy)
-            if (dist > swipeRadius * 2) {
+            if (dist > 1f) {
                 val ux = dx / dist
                 val uy = dy / dist
                 val ax = ex - ux * (swipeRadius + 3f * density)
                 val ay = ey - uy * (swipeRadius + 3f * density)
-                canvas.drawLine(sx + ux * (swipeRadius + 3f * density), sy + uy * (swipeRadius + 3f * density), ax, ay, swipeArrowPaint)
                 val head = 10f * density
                 val wing = 5.5f * density
                 arrowPath.reset()
@@ -2063,11 +2244,10 @@ object SjGestureOverlayController {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (mode == CAPTURE_SWIPE) {
-                swipeActions.forEach { action ->
-                    drawSwipe(canvas, action.points[0], action.points.last())
-                }
+                swipeActions.forEach { action -> drawSwipe(canvas, action.points) }
+                if (swipeTrace.size >= 2) drawSwipe(canvas, swipeTrace)
                 swipeStart?.let { start ->
-                    // 已按下起点、等第二下定终点：先画绿色起点
+                    // 已按下起点、尚未移动：先画绿色起点
                     canvas.drawCircle(
                         start.x * width,
                         start.y * height,
@@ -2180,8 +2360,12 @@ object SjGestureOverlayController {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (mode == CAPTURE_SWIPE) {
-                        // 滑动：按下记绿①起点，抬起（或第二下）定红①终点；支持两下点选，也支持直接按住拖一下
-                        swipeStart = SjGesturePoint(x, y)
+                        // 1.8.2h：按下记绿①起点，MOVE 采多点轨迹，抬起生成可拐弯的 PATH / 直线 SWIPE
+                        val p = SjGesturePoint(x, y)
+                        swipeStart = p
+                        swipeStartAt = SystemClock.elapsedRealtime()
+                        swipeTrace.clear()
+                        swipeTrace += p
                         invalidate()
                         return true
                     }
@@ -2197,7 +2381,14 @@ object SjGestureOverlayController {
                     invalidate()
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (mode == CAPTURE_SWIPE) return true
+                    if (mode == CAPTURE_SWIPE) {
+                        val last = swipeTrace.lastOrNull()
+                        if (last == null || kotlin.math.hypot((x - last.x) * width, (y - last.y) * height) > 8f) {
+                            swipeTrace += SjGesturePoint(x, y)
+                            invalidate()
+                        }
+                        return true
+                    }
                     val last = trace.lastOrNull()
                     if (last == null || kotlin.math.hypot((x - last.x) * width, (y - last.y) * height) > 8f) {
                         trace += SjGesturePoint(x, y)
@@ -2209,10 +2400,22 @@ object SjGestureOverlayController {
                     if (mode == CAPTURE_SWIPE) {
                         val start = swipeStart
                         swipeStart = null
-                        if (start != null) {
-                            val end = SjGesturePoint(x, y)
-                            onSwipeFinish(start, end)
+                        val end = SjGesturePoint(x, y)
+                        if (swipeTrace.lastOrNull() != end) {
+                            val last = swipeTrace.lastOrNull()
+                            if (last == null || kotlin.math.hypot((x - last.x) * width, (y - last.y) * height) > 1f) {
+                                swipeTrace += end
+                            }
                         }
+                        val duration = (SystemClock.elapsedRealtime() - swipeStartAt).coerceIn(10L, 60_000L)
+                        val action =
+                            sjActionFromTrace(
+                                swipeTrace.toList(),
+                                duration,
+                                SjGestureStore.activePlan()?.holdMs ?: 40L,
+                            )
+                        swipeTrace.clear()
+                        if (action != null) onSwipeFinish(action)
                         invalidate()
                         return true
                     }
@@ -2228,6 +2431,8 @@ object SjGestureOverlayController {
                 MotionEvent.ACTION_CANCEL -> {
                     recording = false
                     traceFillHandler.removeCallbacks(traceFillTask)
+                    swipeStart = null
+                    swipeTrace.clear()
                 }
             }
             return true

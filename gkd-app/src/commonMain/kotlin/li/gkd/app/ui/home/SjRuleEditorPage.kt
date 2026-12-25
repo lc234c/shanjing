@@ -42,8 +42,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shanjing.finger.SjFingerRuleGroup
+import app.shanjing.vision.SjPixelMatch
+import app.shanjing.vision.SjVisionPicker
+import app.shanjing.vision.launchSjVisionPicker
 import kotlinx.coroutines.launch
 import li.gkd.app.sjrule.SjQuality
 import li.gkd.app.sjrule.SjRuleCodec
@@ -94,6 +99,47 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
         spec = block(spec)
     }
 
+    // 1.8.2a M1：采集器返回后回到本页时消费结果，原位填入视觉证据字段
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val picked = SjVisionPicker.consume() ?: return@LifecycleEventEffect
+        when (picked.mode) {
+            SjVisionPicker.MODE_TEMPLATE -> {
+                val name = picked.templateName
+                if (name != null) {
+                    update { s ->
+                        s.copy(
+                            pixelEnabled = true,
+                            pixelMode = SjPixelMatch.PIXEL_IMAGE,
+                            pixelTemplate = name,
+                        )
+                    }
+                    ShanjingToast.show("已抓取模板小块：$name")
+                } else {
+                    ShanjingToast.show("模板抓取失败，请重试")
+                }
+            }
+            SjVisionPicker.MODE_COLOR -> {
+                val color = picked.color
+                if (color != null) {
+                    update { s ->
+                        s.copy(
+                            pixelEnabled = true,
+                            pixelMode = SjPixelMatch.PIXEL_COLOR,
+                            pixelColor = color,
+                        )
+                    }
+                    ShanjingToast.show("已取色 #%06X".format(color and 0xFFFFFF))
+                }
+            }
+            SjVisionPicker.MODE_AREA -> {
+                val region = picked.region
+                if (region != null) {
+                    update { s -> s.copy(pixelRegion = region) }
+                    ShanjingToast.show("限定区域 $region")
+                }
+            }
+        }
+    }
 
     SjPage(title = if (original == null) "新建指法" else "编辑指法", onBack = mainVm.navigator::pop) {
         SjGroup("识别强度") {
@@ -257,6 +303,153 @@ fun SjRuleEditorPage(route: SjRuleEditorRoute) {
                 value = spec.longClickable,
                 onChange = { update { s -> s.copy(longClickable = it) } },
             )
+        }
+
+        // ---------------------------------------------------------------- 视觉证据（1.8.2a M1）
+        Spacer(Modifier.height(10.dp))
+        SjGroup("视觉证据（选填，默认关闭）") {
+            SjSwitchRow(
+                title = "启用视觉证据",
+                checked = spec.pixelEnabled,
+                subtitle = "节点树没命中时才抓帧；需先在设置里打开视觉识别总开关",
+                onChange = { on ->
+                    update { s ->
+                        s.copy(
+                            pixelEnabled = on,
+                            pixelMode = if (on && s.pixelMode == SjPixelMatch.PIXEL_OFF) SjPixelMatch.PIXEL_IMAGE else s.pixelMode,
+                        )
+                    }
+                },
+            )
+            if (spec.pixelEnabled) {
+                SjDivider()
+                SjNote("点下方「模板小块 / 目标颜色 / 识别区域」会放出悬浮球：请先切到目标 App 停好要采集的画面，再点球展开框选；整屏只在内存处理，只保存你框选的小块。")
+                SjChoiceRow(
+                    options = listOf(
+                        SjPixelMatch.PIXEL_IMAGE to "找图",
+                        SjPixelMatch.PIXEL_COLOR to "找色",
+                        SjPixelMatch.PIXEL_OCR to "OCR文字",
+                    ),
+                    selected = spec.pixelMode,
+                    onSelect = { update { s -> s.copy(pixelMode = it) } },
+                )
+                when (spec.pixelMode) {
+                    SjPixelMatch.PIXEL_OCR -> {
+                        SjTextField(
+                            label = "要识别的文字",
+                            value = spec.pixelOcrText.orEmpty(),
+                            placeholder = "例如：跳过 / =关闭（= 开头为精确匹配）",
+                            onChange = { update { s -> s.copy(pixelOcrText = it.trim().ifBlank { null }) } },
+                        )
+                        SjNote("需在设置 → 视觉识别里导入中/英文 .nb 模型并选定模型；默认包含匹配。")
+                    }
+                    SjPixelMatch.PIXEL_COLOR -> {
+                        val color = spec.pixelColor
+                        SjRow(
+                            "目标颜色",
+                            if (color == null) "未拾取" else "#%06X".format(color and 0xFFFFFF),
+                            chevron = true,
+                        ) { launchSjVisionPicker(SjVisionPicker.MODE_COLOR) }
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            SjNumberField(
+                                label = "容差 0..100",
+                                value = spec.pixelTolerance,
+                                modifier = Modifier.weight(1f),
+                                onChange = { update { s -> s.copy(pixelTolerance = it ?: 24) } },
+                            )
+                        }
+                    }
+                    else -> {
+                        SjRow(
+                            "模板小块",
+                            spec.pixelTemplate ?: "未抓取",
+                            chevron = true,
+                        ) { launchSjVisionPicker(SjVisionPicker.MODE_TEMPLATE) }
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            SjNumberField(
+                                label = "强身份门槛 %",
+                                value = (spec.pixelSimilarity * 100f).toInt(),
+                                modifier = Modifier.weight(1f),
+                                onChange = { v ->
+                                    update { s ->
+                                        s.copy(pixelSimilarity = ((v ?: 85).coerceIn(30, 100)) / 100f)
+                                    }
+                                },
+                            )
+                        }
+                        SjSwitchRow(
+                            title = "边缘模式",
+                            checked = spec.pixelEdgeMode,
+                            subtitle = "按轮廓匹配，抗换肤与亮度变化",
+                            onChange = { update { s -> s.copy(pixelEdgeMode = it) } },
+                        )
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            SjNumberField(
+                                label = "取第几个命中 1..20",
+                                value = spec.pixelMatchIndex + 1,
+                                modifier = Modifier.weight(1f),
+                                onChange = { v ->
+                                    val next = ((v ?: 1) - 1).coerceIn(0, SjPixelMatch.MAX_MATCH_RESULTS - 1)
+                                    update { s ->
+                                        s.copy(
+                                            pixelMatchIndex = next,
+                                            pixelMinMatches = maxOf(s.pixelMinMatches, next + 1),
+                                        )
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            SjNumberField(
+                                label = "最少命中数 1..20",
+                                value = spec.pixelMinMatches,
+                                modifier = Modifier.weight(1f),
+                                onChange = { v ->
+                                    val next = (v ?: 1).coerceIn(1, SjPixelMatch.MAX_MATCH_RESULTS)
+                                    update { s ->
+                                        s.copy(
+                                            pixelMinMatches = next,
+                                            pixelMatchIndex = minOf(s.pixelMatchIndex, next - 1),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        SjChoiceRow(
+                            options = listOf(
+                                SjPixelMatch.ORDER_SCORE to "按相似度排序",
+                                SjPixelMatch.ORDER_READING to "按屏幕顺序排序",
+                            ),
+                            selected = spec.pixelMatchOrder,
+                            onSelect = { update { s -> s.copy(pixelMatchOrder = it) } },
+                        )
+                        SjNote("同一次扫描最多 20 个候选；按选定口径取第 N 个，一帧仍只点一个目标。")
+                    }
+                }
+                SjDivider()
+                SjRow(
+                    "限定区域",
+                    spec.pixelRegion ?: "全屏",
+                    chevron = true,
+                ) { launchSjVisionPicker(SjVisionPicker.MODE_AREA) }
+                val anchors =
+                    listOf(
+                        SjPixelMatch.ANCHOR_TOP_LEFT, SjPixelMatch.ANCHOR_TOP, SjPixelMatch.ANCHOR_TOP_RIGHT,
+                        SjPixelMatch.ANCHOR_LEFT, SjPixelMatch.ANCHOR_CENTER, SjPixelMatch.ANCHOR_RIGHT,
+                        SjPixelMatch.ANCHOR_BOTTOM_LEFT, SjPixelMatch.ANCHOR_BOTTOM, SjPixelMatch.ANCHOR_BOTTOM_RIGHT,
+                    )
+                SjRow(
+                    "命中锚点",
+                    spec.pixelAnchor,
+                    chevron = true,
+                ) {
+                    val next = anchors[(anchors.indexOf(spec.pixelAnchor) + 1) % anchors.size]
+                    update { s -> s.copy(pixelAnchor = next) }
+                }
+                SjNote(
+                    "整屏截图只在内存匹配，不落盘、不上传；仅保存你主动框选的小块。" +
+                        "任务组步骤暂不支持视觉证据。"
+                )
+            }
         }
 
         // ---------------------------------------------------------------- 负向证据
@@ -585,7 +778,7 @@ private fun SjTextField(
 }
 
 @Composable
-private fun SjNumberField(
+fun SjNumberField(
     label: String,
     value: Int?,
     modifier: Modifier = Modifier,

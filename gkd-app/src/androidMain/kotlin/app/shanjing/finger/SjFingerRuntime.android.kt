@@ -28,6 +28,9 @@ import android.graphics.Path
 import android.view.accessibility.AccessibilityNodeInfo
 import app.shanjing.keyword.SjKeywordStore
 import app.shanjing.runtime.appScope
+import app.shanjing.vision.SjPixelMatch
+import app.shanjing.vision.SjVisionRuntime
+import app.shanjing.vision.SjVisionStore
 import app.shanjing.runtime.launchLogged
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
@@ -111,6 +114,9 @@ object SjFingerRuntime {
     // ---- 1.8.0r：手势完成回调 + 息屏停机（对齐上游 A11yGestures.awaitGesture 口径）----
     /** 极少数机型/时机回调不来时的兜底等待上限，超时按已完成放行，避免整轮挂死 */
     private const val GESTURE_WAIT_TIMEOUT_MS = 900L
+
+    /** 1.8.2a M1：视觉证据异步取帧在途保护，避免同一帧并发多次截图 */
+    private val pixelInFlight = AtomicBoolean(false)
 
     /** 已提交、尚未收到完成/取消回调的 dispatchGesture 是否存在 */
     @Volatile private var gestureInFlight = false
@@ -204,6 +210,16 @@ object SjFingerRuntime {
      */
     private fun fingerAllows(appId: String): Boolean =
         AppPolicies.fingerOn(SettingsRepository.settings.value, appId)
+
+    /**
+     * 该应用是否允许视觉证据（找图 / 找色 / OCR）。
+     *
+     * 一指与词捕兜底共用的抓屏允许开关：抓屏 + 像素比对是最贵的一路，光有全局总闸不够 ——
+     * 用户想「这个应用的指法照跑，但别为它截图」时没有落点。判定与明鉴同构
+     * （显式关 → 显式开 → 跟随 defaultVisionOn），读内存态 StateFlow，无 IO、无 IPC。
+     */
+    private fun visionAllows(appId: String): Boolean =
+        AppPolicies.visionOn(SettingsRepository.settings.value, appId)
 
     /**
      * 无障碍事件入口。由 A11yService 在词捕之后调用（非 suspend）。
@@ -339,11 +355,116 @@ object SjFingerRuntime {
             }
         }
         if (!anyHit) {
+            // 1.8.2a M1：节点树没命中时，才懒抓一帧跑视觉证据；默认关闭零开销。
+            schedulePixelFallback(service, candidates, screen, packageName, activityName)
             missKey = key
             missAt = now
             missRootSig = sig
         }
     }
+
+    /**
+     * 视觉证据兜底：只在视觉识别总开关打开、该应用没单独关掉视觉证据、
+     * 节点树全未命中、且有像素规则时异步取帧。
+     * 取帧是回调式异步，不能阻塞无障碍事件回调；同帧只点一个像素目标，避免抢屏。
+     * 任务组状态机对时序敏感，仍走节点树，不接入视觉证据。
+     */
+    private fun schedulePixelFallback(
+        service: AccessibilityService,
+        candidates: List<SjRuleSpec>,
+        screen: li.gkd.app.sjrule.SjScreen,
+        packageName: String,
+        activityName: String?,
+    ) {
+        if (!SjVisionStore.snapshot().visionEnabled) return
+        // 单应用先拦：这里返回就根本不申请帧，省电也省 MediaProjection 会话
+        if (!visionAllows(packageName)) return
+        val pixelSpecs =
+            candidates.filter {
+                it.status && it.hasPixel &&
+                    (it.activityName.isNullOrBlank() || it.activityName == activityName)
+            }
+        if (pixelSpecs.isEmpty()) return
+        if (!pixelInFlight.compareAndSet(false, true)) return
+        appScope.launchLogged {
+            try {
+                val frame = SjVisionRuntime.acquireFrame(service, screen) ?: return@launchLogged
+                // 取帧期间用户可能切了应用或改了开关，这里再核一遍
+                if (!enabled() || !isInteractive || !fingerAllows(packageName)) return@launchLogged
+                if (!visionAllows(packageName) || !SjVisionStore.snapshot().visionEnabled) return@launchLogged
+                for (spec in pixelSpecs) {
+                    val effective = withAppThreshold(spec, packageName)
+                    val hit =
+                        SjVisionRuntime.matchPixel(
+                            frame, effective, packageName, activityName,
+                        ) ?: continue
+                    val t = System.currentTimeMillis()
+                    val ruleKey = stableRuleKey(spec)
+                    val state = states.getOrPut(ruleKey) { RuleState() }
+                    val scope = scopeOf(spec, packageName, activityName.orEmpty())
+                    if (state.scopeKey != scope) {
+                        state.scopeKey = scope
+                        state.fired = 0
+                    }
+                    if (!allowed(spec, state, t)) continue
+                    val (x, y) = SjPixelMatch.anchorPoint(hit, spec.pixelAnchor)
+                    val fp = "$packageName/${activityName.orEmpty()}@$x,$y"
+                    if (fp == lastFingerprint && t - lastActionAt < COOLDOWN_MS) continue
+                    val target =
+                        SkipDispatcher.Target(
+                            appId = packageName,
+                            activityId = activityName.orEmpty(),
+                            source = SOURCE_FINGER,
+                            x = x,
+                            y = y,
+                        )
+                    val consumed =
+                        SkipDispatcher.dispatchNow(target) {
+                            if (spec.mechanismType == SjRuleSpec.MECHANISM_PROPERTY) {
+                                true
+                            } else if (spec.delayTime > 0) {
+                                appScope.launchLogged {
+                                    delay(spec.delayTime)
+                                    firePixelAction(spec, service, x, y)
+                                }
+                                true
+                            } else {
+                                firePixelAction(spec, service, x, y)
+                            }
+                        }
+                    if (consumed == SkipDispatcher.Result.Dispatched) {
+                        state.fired++
+                        state.lastActionAt = t
+                        lastFingerprint = fp
+                        lastActionAt = t
+                        missKey = ""
+                        missAt = 0L
+                        if (spec.mechanismType != SjRuleSpec.MECHANISM_PROPERTY) {
+                            writeRecord(packageName, activityName)
+                        }
+                        break
+                    }
+                }
+            } finally {
+                pixelInFlight.set(false)
+            }
+        }
+    }
+
+    /** 像素命中没有节点可点，统一按屏幕坐标发手势。 */
+    private fun firePixelAction(
+        spec: SjRuleSpec,
+        service: AccessibilityService,
+        x: Int,
+        y: Int,
+    ): Boolean =
+        when (spec.doType) {
+            SjRuleSpec.DO_BACK ->
+                runCatching { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+                    .getOrDefault(false)
+            SjRuleSpec.DO_LONG_CLICK -> clickAt(service, x, y, 600L)
+            else -> clickAt(service, x, y)
+        }
 
     // ================================================================ 任务组状态机
 
@@ -692,13 +813,13 @@ object SjFingerRuntime {
     }
 
     /** 在屏幕坐标发一次真实触摸；等系统回调确认完成/取消后再放行下一帧（1.8.0r）。 */
-    private fun clickAt(service: AccessibilityService, x: Int, y: Int): Boolean =
+    private fun clickAt(service: AccessibilityService, x: Int, y: Int, duration: Long = 40L): Boolean =
         runCatching {
             val path =
                 Path().apply {
                     moveTo(x.toFloat(), y.toFloat())
                 }
-            val stroke = GestureDescription.StrokeDescription(path, 0, 40)
+            val stroke = GestureDescription.StrokeDescription(path, 0, duration)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             // 先置在途再提交，避免回调先到、状态后写导致空等超时；提交失败立即复位。
             gestureInFlight = true

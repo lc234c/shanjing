@@ -74,6 +74,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 1.8.2d 像素采集改为无障碍悬浮球（SjVisionPickerOverlay），无需独立 Activity；此处仅保留 MediaProjection 授权入口 -->
+        <activity
+            android:name="app.shanjing.vision.SjMediaProjectionActivity"
+            android:exported="false"
+            android:theme="@style/TransparentTheme" />
+        <activity
+            android:name="app.shanjing.vision.SjOcrImportActivity"
+            android:exported="false"
+            android:theme="@style/TransparentTheme" />
+        <service
+            android:name="app.shanjing.vision.SjShizukuUserService"
+            android:exported="false" />
         <!-- 保留上游 MainActivity 声明：EntryActivity/NotificationDispatcher/PrivilegeContext
              里有写死的 MainActivity::class.componentName 显式启动，不能移除 -->
         <activity

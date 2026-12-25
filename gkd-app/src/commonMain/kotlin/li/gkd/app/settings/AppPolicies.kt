@@ -7,6 +7,10 @@ package li.gkd.app.settings
  * （SettingsStore.fingerOffApps / defaultFingerOn），词捕与 GKD 两路
  * 仍收在四态 appPolicy 里作为持久化真相源。
  *
+ * 1.8.2b 起还有一条「视觉证据」（找图 / 找色 / OCR，要抓屏），
+ * 它不是第四路引擎，而是一指与词捕兜底共用的应用级抓屏允许开关，名单写法与明鉴完全同构
+ * （SettingsStore.visionOffApps / visionOnApps / defaultVisionOn）。
+ *
  * 历史上是两个独立的开关体系：
  *   keywordAppMode / keywordWhitelistOnly   管认词
  *   blockMatchAppList                       管规则
@@ -171,9 +175,61 @@ object AppPolicies {
             fingerOnApps = settings.fingerOnApps - appId,
         )
 
-    /** 改明鉴的全局默认档（不影响任何显式名单）。 */
+    /**
+     * 改明鉴的全局默认档（不影响任何显式名单）。 */
     fun withDefaultFingerOn(settings: SettingsStore, on: Boolean): SettingsStore =
         settings.copy(defaultFingerOn = on)
+
+    // ---------------------------------------------------------------- 视觉证据（找图 / 找色 / OCR）单应用开关
+    // 1.8.2b：视觉证据是唯一要抓屏的一路，一指指法与词捕 OCR 兜底共用这份允许名单。
+    // 判定完全照搬明鉴的三态范式（显式关 → 显式开 → 跟随全局默认），
+    // 只是它比明鉴更窄：明鉴关了这里必然不生效，这里关了明鉴的节点规则照跑。
+
+    /**
+     * 这个应用是否允许视觉证据（三态）：
+     *   ① 显式关名单 → 关；② 显式开名单 → 开；③ 都没有 → 跟随 [defaultVisionOn]。
+     *
+     * 旧配置 defaultVisionOn=true、两个名单为空，等价于 1.8.2b 刚上线时的「全部允许」，
+     * 行为零变化。注意这里只回答「应用级允不允许」，运行时还要过明鉴总开关与
+     * SjVisionConfig.visionEnabled。
+     */
+    fun visionOn(settings: SettingsStore, appId: String): Boolean =
+        when {
+            appId in settings.visionOffApps -> false
+            appId in settings.visionOnApps -> true
+            else -> settings.defaultVisionOn
+        }
+
+    /** 这个应用有没有显式设置过视觉证据（开或关都算，用于「恢复默认」是否出现） */
+    fun isVisionExplicit(settings: SettingsStore, appId: String): Boolean =
+        appId in settings.visionOffApps || appId in settings.visionOnApps
+
+    /**
+     * 写单个应用的视觉证据开关：同时维护开/关两个名单，保证互斥（与 [withFingerOn] 同构）。
+     */
+    fun withVisionOn(
+        settings: SettingsStore,
+        appId: String,
+        visionOn: Boolean,
+    ): SettingsStore {
+        val off = settings.visionOffApps.toMutableList()
+        val on = settings.visionOnApps.toMutableList()
+        off.remove(appId)
+        on.remove(appId)
+        if (visionOn) on.add(appId) else off.add(appId)
+        return settings.copy(visionOffApps = off, visionOnApps = on)
+    }
+
+    /** 删掉某个应用的视觉证据显式设置，回到跟随全局默认。 */
+    fun clearVisionOverride(settings: SettingsStore, appId: String): SettingsStore =
+        settings.copy(
+            visionOffApps = settings.visionOffApps - appId,
+            visionOnApps = settings.visionOnApps - appId,
+        )
+
+    /** 改视觉证据的全局默认档（不影响任何显式名单）。 */
+    fun withDefaultVisionOn(settings: SettingsStore, on: Boolean): SettingsStore =
+        settings.copy(defaultVisionOn = on)
 
     /**
      * 按「词捕单路开关」写回四态：保留该应用当前的 GKD 路状态，只翻词捕这一路。
@@ -222,9 +278,10 @@ object AppPolicies {
         if (settings.keywordAppMode[appId] == "off") return true
         if (appId in blocked) return true
         if (settings.keywordWhitelistOnly && appId in settings.keywordWhitelist) return true
-        // 只关了词捕 / 明鉴、没动四态，也算单独设置过 —— 否则「恢复默认」不出现，用户没法一键还原
+        // 只关了词捕 / 明鉴 / 视觉、没动四态，也算单独设置过 —— 否则「恢复默认」不出现，用户没法一键还原
         if (isChannelExplicit(settings, appId)) return true
         if (isFingerOffExplicit(settings, appId)) return true
+        if (isVisionExplicit(settings, appId)) return true
         return false
     }
 
@@ -274,10 +331,12 @@ object AppPolicies {
         return settings.copy(
             appPolicy = policyMap,
             keywordAppMode = modeMap,
-            // 恢复默认连单应用词捕 / 明鉴开关一起还原，否则「恢复默认」只还原了一半
+            // 恢复默认连单应用词捕 / 明鉴 / 视觉开关一起还原，否则「恢复默认」只还原了一半
             keywordOffApps = settings.keywordOffApps - appId,
             fingerOffApps = settings.fingerOffApps - appId,
             fingerOnApps = settings.fingerOnApps - appId,
+            visionOffApps = settings.visionOffApps - appId,
+            visionOnApps = settings.visionOnApps - appId,
         ) to blockSet
     }
 

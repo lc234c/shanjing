@@ -499,6 +499,57 @@ object SjMatcher {
         return decide(true, "$label $geometryText")
     }
 
+    /**
+     * 1.8.2a M1：把像素相似度接进明鉴既有的强/弱身份分级。
+     * ≥ 规则门槛（默认 0.85）为强身份；≥ 弱门槛（默认 0.60）为弱身份；否则 NONE。
+     * 不新增引擎位，不改变节点树匹配的任何分支。
+     */
+    fun pixelStrength(score: Float, strong: Float, weak: Float): SjStrength =
+        when {
+            score >= strong -> SjStrength.STRONG
+            score >= weak -> SjStrength.WEAK
+            else -> SjStrength.NONE
+        }
+
+    /** 1.8.2a M1：生成视觉证据的匹配明细，沿用 SjMatchLog 的 trace 口径。 */
+    fun pixelDetail(
+        spec: SjRuleSpec,
+        score: Float,
+        strength: SjStrength,
+        costMs: Long,
+        reason: String,
+        appId: String,
+        activityName: String?,
+        channel: String = "rule",
+        stepNo: Int = 0,
+    ): SjMatchDetail {
+        val label =
+            when (spec.pixelMode) {
+                app.shanjing.vision.SjPixelMatch.PIXEL_COLOR -> "像素HSV"
+                app.shanjing.vision.SjPixelMatch.PIXEL_OCR -> "OCR文字"
+                else -> "像素ZNCC"
+            }
+        val evidence =
+            listOf(
+                SjEvidenceLine("$label %.2f".format(score), (score * 100).toInt(), strength != SjStrength.NONE),
+                SjEvidenceLine("耗时 ${costMs}ms", 0, true),
+            )
+        return SjMatchDetail(
+            ruleSummary = spec.summary(),
+            packageName = appId,
+            activityName = activityName,
+            hit = strength != SjStrength.NONE,
+            score = (score * 100).toInt(),
+            threshold = spec.effMinScore,
+            strength = strength,
+            scanned = 0,
+            evidence = evidence,
+            reason = reason,
+            channel = channel,
+            stepNo = stepNo,
+        )
+    }
+
     private fun pct(value: Int, total: Int): Int =
         if (total <= 0) 0 else (value * 100f / total).toInt()
 

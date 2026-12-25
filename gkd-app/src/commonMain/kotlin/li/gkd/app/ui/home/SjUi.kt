@@ -91,6 +91,7 @@ fun SjPage(
     onBack: (() -> Unit)?,
     subtitle: String? = null,
     scrollable: Boolean = true,
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -139,13 +140,15 @@ fun SjPage(
         }
         val contentModifier =
             Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .weight(1f)
                 .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (scrollable) 20.dp else 0.dp)
         Column(
             if (scrollable) contentModifier.verticalScroll(rememberScrollState()) else contentModifier,
         ) {
             content()
         }
+        footer?.invoke()
     }
 }
 

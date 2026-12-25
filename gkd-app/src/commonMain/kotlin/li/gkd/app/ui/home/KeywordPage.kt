@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import li.gkd.app.settings.KeywordItem
 import li.gkd.app.settings.ScanProfile
 import app.shanjing.keyword.SjKeywordStore
+import app.shanjing.vision.SjVisionStore
 import li.gkd.app.ui.MainViewModel
 import app.shanjing.ui.SjIcons
 import app.shanjing.ui.SjSwitch
@@ -52,6 +53,7 @@ private const val MAX_CUSTOM = 6
 fun KeywordPage() {
     val mainVm = MainViewModel.requireCurrent()
     val kwData by SjKeywordStore.state.collectAsStateWithLifecycle()
+    val visionCfg by SjVisionStore.state.collectAsStateWithLifecycle()
     var draft by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
 
@@ -125,6 +127,21 @@ fun KeywordPage() {
             }
             SjDivider(startIndent = 50)
             SjNote("每个词 2~10 个字。越短越容易误点，「关闭」这种两个字的不要加。关掉的词不参与查找，也省一次索引调用。")
+        }
+
+        Spacer(Modifier.height(6.dp))
+        SjGroup("视觉证据") {
+            SjSwitchRow(
+                title = "OCR 兜底（抓帧认词）",
+                checked = visionCfg.keywordOcrEnabled,
+                icon = SjIcons.FrameInspect,
+                subtitle =
+                    if (visionCfg.keywordOcrEnabled) {
+                        "已开启 · 语义树未命中且开屏窗口内才抓一帧；需视觉识别总闸开 + 已导入模型"
+                    } else {
+                        "已关闭 · 词捕只用语义树，不抓帧"
+                    },
+            ) { on -> SjVisionStore.update { it.copy(keywordOcrEnabled = on) } }
         }
 
         Spacer(Modifier.height(6.dp))
